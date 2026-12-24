@@ -33,7 +33,7 @@ void PenDecoder::feed(const input_event& e, std::vector<PenSample>& out) {
         // Events were lost: end the stroke rather than guess, and wait for a new contact.
         if (e.type == EV_SYN && e.code == SYN_REPORT) {
             dropped_ = false;
-            touching_ = pen_ = eraser_ = false;
+            touching_ = pen_ = eraser_ = button_ = false;
         } else {
             return;
         }
@@ -42,6 +42,7 @@ void PenDecoder::feed(const input_event& e, std::vector<PenSample>& out) {
         if (e.code == BTN_TOUCH) touching_ = e.value;
         if (e.code == BTN_TOOL_PEN) pen_ = e.value;
         if (e.code == BTN_TOOL_RUBBER) eraser_ = e.value;
+        if (e.code == BTN_STYLUS) button_ = e.value;
         return;
     }
     if (e.type == EV_ABS) {
@@ -52,7 +53,7 @@ void PenDecoder::feed(const input_event& e, std::vector<PenSample>& out) {
     }
     if (e.type != EV_SYN || e.code != SYN_REPORT) return;
 
-    bool contact = touching_ && !eraser_;
+    bool contact = touching_;
     if (!contact && !down_) return;
     PenSample s;
     s.kind = !contact ? PenSample::Up : down_ ? PenSample::Move : PenSample::Down;
@@ -60,6 +61,8 @@ void PenDecoder::feed(const input_event& e, std::vector<PenSample>& out) {
                   (1 - fraction(x_, axes_.minX, axes_.maxX)) * (height_ - 1)};
     s.pressure = fraction(pressure_, axes_.minPressure, axes_.maxPressure);
     s.time = static_cast<int64_t>(e.input_event_sec) * 1000000 + e.input_event_usec;
+    if (s.kind == PenSample::Down) erasing_ = eraser_ || button_;
+    s.eraser = erasing_;
     down_ = contact;
     out.push_back(s);
 }

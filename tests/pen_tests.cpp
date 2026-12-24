@@ -71,7 +71,13 @@ void decoding() {
     p.send(EV_KEY, BTN_TOOL_RUBBER, 1);
     p.send(EV_KEY, BTN_TOUCH, 1);
     p.at(5000, 5000, 1000);
-    CHECK(p.out.empty());
+    CHECK(p.out.size() == 1 && p.out[0].kind == PenSample::Down && p.out[0].eraser);
+    p.send(EV_KEY, BTN_TOUCH, 0);
+    p.at(5000, 5000, 0);
+    p.send(EV_KEY, BTN_TOOL_RUBBER, 0);
+    p.send(EV_KEY, BTN_TOUCH, 1);
+    p.at(5000, 5000, 1000);
+    CHECK(p.out.size() == 3 && !p.out[2].eraser);
 }
 
 void gating() {

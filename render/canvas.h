@@ -19,6 +19,23 @@ inline int textWidth(const char* s, int scale) {
 }
 inline int textHeight(int scale) { return 7 * scale; }
 
+// How line() marks the pixels it covers. Greys are patterns of black pixels fixed to the
+// screen, so overlapping parts of a line do not get darker.
+struct Ink {
+    float densityA = 1, densityB = 1;  // part of the pixels that turn black, at each end
+    bool grain = false;                // like paper, instead of an even pattern
+    bool white = false;                // paints white, whatever the density
+    // If set, a buffer as large as the canvas: pixels where it holds less than the line's
+    // depth are left alone.
+    const float* depth = nullptr;
+    float depthA = 0, depthB = 0;
+};
+
+// A plane in screen space: the depth at pixel (0, 0) and its change per pixel.
+struct DepthPlane {
+    float at = 0, dx = 0, dy = 0;
+};
+
 // 8-bit grey image that only ever holds black (0) and white (255), and remembers
 // the bounding box of what was drawn. Integer coordinates are pixel centres.
 class Canvas {
@@ -36,7 +53,11 @@ public:
     void text(int x, int y, const char* s, int scale, bool black);
     void square(Vec2 centre, int size);
     // Round-capped line whose radius runs from ra to rb.
-    void line(Vec2 a, float ra, Vec2 b, float rb);
+    void line(Vec2 a, float ra, Vec2 b, float rb, const Ink& ink = {});
+    // Paints the inside of a polygon with a grey, black pixels and white, where it is in
+    // front of the depth buffer (or level, within `slack`), and enters it there.
+    void polygon(const std::vector<Vec2>& points, float grey, DepthPlane plane, float slack,
+                 std::vector<float>& depth);
     // One pixel wide, for speed.
     void thinLine(Vec2 a, Vec2 b);
 

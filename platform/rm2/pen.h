@@ -13,6 +13,7 @@ struct PenSample {
     Vec2 position;       // canvas pixels
     float pressure = 0;  // 0..1
     int64_t time = 0;    // microseconds, CLOCK_MONOTONIC
+    bool eraser = false;  // the pen's other end, or its side button
 };
 
 struct PenAxes {
@@ -36,8 +37,9 @@ private:
     PenAxes axes_;
     int width_, height_;
     int x_ = 0, y_ = 0, pressure_ = 0;
-    bool pen_ = false, eraser_ = false, touching_ = false;
+    bool pen_ = false, eraser_ = false, button_ = false, touching_ = false;
     bool down_ = false;  // as last reported
+    bool erasing_ = false;  // the contact in progress
     bool dropped_ = false;
 };
 

@@ -2,49 +2,60 @@
 #include <cstdint>
 #include <optional>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #include "core/guide.h"
+#include "core/shape.h"
 #include "core/stroke.h"
 
 // The sketch and its undo history. All changes go through the methods here.
 class Document {
 public:
     Document() = default;
-    Document(std::vector<Stroke> strokes, std::optional<ExtrudedGuide> guide)
-        : strokes_(std::move(strokes)), guide_(std::move(guide)) {}
+    Document(std::vector<Stroke> strokes, std::optional<ExtrudedGuide> guide, std::vector<Shape> shapes = {})
+        : strokes_(std::move(strokes)), shapes_(std::move(shapes)), guide_(std::move(guide)) {}
 
     const std::vector<Stroke>& strokes() const { return strokes_; }
+    const std::vector<Shape>& shapes() const { return shapes_; }
     const std::optional<ExtrudedGuide>& guide() const { return guide_; }
-    bool empty() const { return strokes_.empty() && !guide_; }
+    bool empty() const { return strokes_.empty() && shapes_.empty() && !guide_; }
     // Counts edits, undo and redo included.
     uint64_t changes() const { return changes_; }
 
-    // The strokes from one pen-down; undone together.
-    void addStrokes(std::vector<Stroke> strokes);
+    // Each call is undone as a whole.
+    void add(std::vector<Stroke> strokes, std::vector<Shape> shapes);
+    void addStrokes(std::vector<Stroke> strokes) { add(std::move(strokes), {}); }
     void setGuide(ExtrudedGuide guide);
+    // Puts other strokes, possibly none, in the place of some. In order of index.
+    void replaceStrokes(std::vector<std::pair<size_t, std::vector<Stroke>>> changes);
+    void removeShape(size_t index);
+    void setTone(size_t shape, int tone);
 
     // Return false when there is nothing to do.
     bool undo();
     bool redo();
 
 private:
-    // Undoing or redoing swaps the edit's contents with the document's, so each
-    // edit holds only what the document currently lacks.
-    struct StrokesEdit {
-        size_t count;
-        std::vector<Stroke> removed;
+    // The difference between the list now and the list on the other side of the edit.
+    template <typename T>
+    struct Difference {
+        std::vector<size_t> present;                // indices now, ascending
+        std::vector<std::pair<size_t, T>> absent;   // indices afterwards, ascending
+        void toggle(std::vector<T>& list);
     };
-    struct GuideEdit {
-        std::optional<ExtrudedGuide> other;
+    struct Edit {
+        Difference<Stroke> strokes;
+        Difference<Shape> shapes;
+        bool changesGuide = false;
+        std::optional<ExtrudedGuide> guide;
     };
-    using Edit = std::variant<StrokesEdit, GuideEdit>;
 
-    void push(Edit edit);
-    static bool toggle(Document& doc, std::vector<Edit>& from, std::vector<Edit>& to);
+    void apply(Edit edit);  // an edit not yet made
+    void toggle(Edit& edit);
+    bool step(std::vector<Edit>& from, std::vector<Edit>& to);
 
     std::vector<Stroke> strokes_;
+    std::vector<Shape> shapes_;
     std::optional<ExtrudedGuide> guide_;
     std::vector<Edit> undo_, redo_;
     uint64_t changes_ = 0;

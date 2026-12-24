@@ -1,45 +1,95 @@
 #include "core/document.h"
 
-#include <iterator>
-#include <utility>
+template <typename T>
+void Document::Difference<T>::toggle(std::vector<T>& list) {
+    if (present.empty() && absent.empty()) return;
+    std::vector<std::pair<size_t, T>> taken;
+    std::vector<size_t> put;
+    std::vector<T> kept;
+    kept.reserve(list.size() + absent.size());
+    size_t at = 0, take = 0, add = 0;
+    while (at < list.size() || add < absent.size()) {
+        if (add < absent.size() && (absent[add].first == kept.size())) {
+            put.push_back(kept.size());
+            kept.push_back(std::move(absent[add++].second));
+        } else if (take < present.size() && present[take] == at) {
+            taken.push_back({at, std::move(list[at])});
+            ++at, ++take;
+        } else {
+            kept.push_back(std::move(list[at++]));
+        }
+    }
+    list = std::move(kept);
+    present = std::move(put);
+    absent = std::move(taken);
+}
 
-void Document::push(Edit edit) {
+void Document::toggle(Edit& edit) {
     ++changes_;
+    edit.strokes.toggle(strokes_);
+    edit.shapes.toggle(shapes_);
+    if (edit.changesGuide) std::swap(edit.guide, guide_);
+}
+
+void Document::apply(Edit edit) {
+    toggle(edit);
     undo_.push_back(std::move(edit));
     redo_.clear();
 }
 
-void Document::addStrokes(std::vector<Stroke> strokes) {
-    if (strokes.empty()) return;
-    push(StrokesEdit{strokes.size(), {}});
-    std::move(strokes.begin(), strokes.end(), std::back_inserter(strokes_));
+void Document::add(std::vector<Stroke> strokes, std::vector<Shape> shapes) {
+    if (strokes.empty() && shapes.empty()) return;
+    Edit edit;
+    for (size_t i = 0; i < strokes.size(); ++i)
+        edit.strokes.absent.push_back({strokes_.size() + i, std::move(strokes[i])});
+    for (size_t i = 0; i < shapes.size(); ++i)
+        edit.shapes.absent.push_back({shapes_.size() + i, std::move(shapes[i])});
+    apply(std::move(edit));
 }
 
 void Document::setGuide(ExtrudedGuide guide) {
-    push(GuideEdit{std::exchange(guide_, std::move(guide))});
+    Edit edit;
+    edit.changesGuide = true;
+    edit.guide = std::move(guide);
+    apply(std::move(edit));
 }
 
-bool Document::toggle(Document& doc, std::vector<Edit>& from, std::vector<Edit>& to) {
+void Document::replaceStrokes(std::vector<std::pair<size_t, std::vector<Stroke>>> changes) {
+    if (changes.empty()) return;
+    Edit edit;
+    size_t added = 0;
+    for (size_t i = 0; i < changes.size(); ++i) {
+        size_t place = changes[i].first - i + added;
+        edit.strokes.present.push_back(changes[i].first);
+        for (Stroke& s : changes[i].second) edit.strokes.absent.push_back({place++, std::move(s)});
+        added += changes[i].second.size();
+    }
+    apply(std::move(edit));
+}
+
+void Document::removeShape(size_t index) {
+    Edit edit;
+    edit.shapes.present = {index};
+    apply(std::move(edit));
+}
+
+void Document::setTone(size_t index, int tone) {
+    Shape changed = shapes_[index];
+    changed.tone = tone;
+    Edit edit;
+    edit.shapes.present = {index};
+    edit.shapes.absent.push_back({index, std::move(changed)});
+    apply(std::move(edit));
+}
+
+bool Document::step(std::vector<Edit>& from, std::vector<Edit>& to) {
     if (from.empty()) return false;
-    ++doc.changes_;
     Edit edit = std::move(from.back());
     from.pop_back();
-    if (auto* g = std::get_if<GuideEdit>(&edit)) {
-        std::swap(g->other, doc.guide_);
-    } else {
-        auto& s = std::get<StrokesEdit>(edit);
-        if (s.removed.empty()) {
-            auto first = doc.strokes_.end() - static_cast<std::ptrdiff_t>(s.count);
-            std::move(first, doc.strokes_.end(), std::back_inserter(s.removed));
-            doc.strokes_.erase(first, doc.strokes_.end());
-        } else {
-            std::move(s.removed.begin(), s.removed.end(), std::back_inserter(doc.strokes_));
-            s.removed.clear();
-        }
-    }
+    toggle(edit);
     to.push_back(std::move(edit));
     return true;
 }
 
-bool Document::undo() { return toggle(*this, undo_, redo_); }
-bool Document::redo() { return toggle(*this, redo_, undo_); }
+bool Document::undo() { return step(undo_, redo_); }
+bool Document::redo() { return step(redo_, undo_); }

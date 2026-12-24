@@ -15,7 +15,7 @@ namespace {
 constexpr int kWidth = 1404, kHeight = 1872;
 
 const char kHelp[] =
-    "Left drag             pen\n"
+    "Left drag             pen (with Alt: eraser)\n"
     "Right drag            one finger: rotate (or Shift + left drag)\n"
     "Middle drag           two fingers: move\n"
     "Wheel, + / -          zoom\n"
@@ -107,14 +107,14 @@ int main(int argc, char** argv) {
                 if (e.button.button == SDL_BUTTON_MIDDLE) drag = Drag::TwoFingers;
                 else if (e.button.button == SDL_BUTTON_RIGHT || shift) drag = Drag::OneFinger;
                 else if (e.button.button == SDL_BUTTON_LEFT) drag = Drag::Pen;
-                if (drag == Drag::Pen) app.penDown(at, pressure, now());
+                if (drag == Drag::Pen) app.penDown(at, pressure, now(), SDL_GetModState() & KMOD_ALT);
                 else if (drag != Drag::None) fingers(at);
                 SDL_CaptureMouse(SDL_TRUE);
                 break;
             }
             case SDL_MOUSEMOTION: {
                 Vec2 at{float(e.motion.x), float(e.motion.y)};
-                if (drag == Drag::Pen) app.penMove(at, pressure);
+                if (drag == Drag::Pen) app.penMove(at, pressure, now());
                 else if (drag != Drag::None) fingers(at);
                 break;
             }

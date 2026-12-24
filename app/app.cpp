@@ -4,9 +4,10 @@
 #include <cstdio>
 
 #include "core/file.h"
+#include "render/brush.h"
 
 namespace {
-constexpr int kHintHeight = 44, kButtonHeight = 96, kBarHeight = kHintHeight + kButtonHeight;
+constexpr int kHintHeight = 44, kButtonHeight = 84, kBarHeight = kHintHeight + 2 * kButtonHeight;
 constexpr int kTextScale = 3;
 constexpr int kColumns = 3, kRows = 3, kPerPage = kColumns * kRows;
 constexpr int kListTop = 130, kCellMargin = 14, kCaptionHeight = 70;
@@ -15,6 +16,9 @@ constexpr float kSwipeZone = 100;
 constexpr int64_t kSaveDelay = 4000000;
 constexpr int64_t kPenLinger = 500000;
 constexpr int64_t kCleanDelay = 300000;
+// Holding the pen still this long, within this distance, corrects the line.
+constexpr int64_t kRestTime = 600000;
+constexpr float kRestPx = 5;
 
 void centredText(Canvas& canvas, Rect r, const char* s, int scale, bool black) {
     canvas.text(r.x0 + (r.width() - textWidth(s, scale)) / 2,
@@ -36,7 +40,7 @@ App::App(int width, int height, const std::string& directory)
 
 // Input
 
-void App::penDown(Vec2 p, float pressure, int64_t) {
+void App::penDown(Vec2 p, float pressure, int64_t now, bool eraser) {
     gesture_.cancel();
     penDrawing_ = false;
     if (onBar(p)) {
@@ -45,17 +49,26 @@ void App::penDown(Vec2 p, float pressure, int64_t) {
         pressList(p);
     } else {
         penDrawing_ = true;
-        session_.penDown(p, pressure);
+        choice_ = Choice::None;
+        session_.penDown(p, pressure, eraser);
+        restAt_ = p;
+        restSince_ = now;
     }
 }
 
-void App::penMove(Vec2 p, float pressure) {
-    if (penDrawing_) session_.penMove(p, pressure);
+void App::penMove(Vec2 p, float pressure, int64_t now) {
+    if (!penDrawing_) return;
+    session_.penMove(p, pressure);
+    if (length(p - restAt_) > kRestPx) {
+        restAt_ = p;
+        restSince_ = now;
+    }
 }
 
 void App::penUp(int64_t) {
     if (penDrawing_) session_.penUp();
     penDrawing_ = false;
+    restSince_ = -1;
 }
 
 void App::setPenNear(bool near, int64_t now) {
@@ -79,19 +92,45 @@ void App::release(int id, int64_t now) {
 
 // Buttons
 
-std::vector<App::Button> App::buttons() const {
+std::vector<std::vector<App::Button>> App::buttons() const {
+    using Mode = Session::Mode;
     if (screen_ == Screen::List)
-        return {{Action::New, "NEW SKETCH", false},
-                {Action::Previous, page_ > 0 ? "PREVIOUS" : "", false},
-                {Action::Next, page_ + 1 < pageCount() ? "NEXT" : "", false},
-                {Action::Delete, "DELETE", deleting_}};
+        return {{{Action::New, "NEW SKETCH"},
+                 {Action::Previous, page_ > 0 ? "PREVIOUS" : ""},
+                 {Action::Next, page_ + 1 < pageCount() ? "NEXT" : ""},
+                 {Action::Delete, "DELETE", deleting_}}};
+    if (choice_ == Choice::Brush) {
+        std::vector<std::vector<Button>> rows(2);
+        for (int i = 0; i < kBrushes; ++i)
+            rows[0].push_back({Action::PickBrush, kBrushNames[i], int(session_.brush()) == i, i});
+        for (int i = 0; i < kBrushSizeCount; ++i)
+            rows[1].push_back({Action::PickSize, "SIZE", session_.brushSize() == i, i});
+        rows[1].push_back({Action::Done, "DONE"});
+        return rows;
+    }
+    if (choice_ == Choice::Tone) {
+        std::vector<std::vector<Button>> rows(2);
+        for (int i = 0; i < kToneCount; ++i)
+            rows[0].push_back({Action::PickTone, kToneNames[i], session_.tone() == i, i});
+        rows[1].push_back({Action::Done, "DONE"});
+        return rows;
+    }
+    Mode mode = session_.mode();
     bool guide = session_.document().guide().has_value();
-    return {{Action::Sketches, "SKETCHES", false},
-            {Action::Undo, "UNDO", false},
-            {Action::Redo, "REDO", false},
-            {Action::Surface, "SURFACE", session_.mode() == Session::Mode::Guide},
-            {Action::Dots, !guide ? "" : session_.guideVisible() ? "HIDE DOTS" : "SHOW DOTS", false},
-            {Action::Reset, "RESET VIEW", false}};
+    return {{{Action::Brush, kBrushNames[int(session_.brush())], mode == Mode::Draw},
+             {Action::Eraser, "ERASER", mode == Mode::Erase},
+             {Action::Fill, "FILL", mode == Mode::Fill},
+             {Action::Extrude, "PULL", mode == Mode::Extrude},
+             {Action::Surface, "SURFACE", mode == Mode::Guide},
+             {Action::Mirror, "MIRROR", session_.mirror()},
+             {Action::Depth, "DEPTH", session_.depthCue()},
+             {Action::Light, "LIGHT", session_.light()}},
+            {{Action::Sketches, "SKETCHES"},
+             {Action::Undo, "UNDO"},
+             {Action::Redo, "REDO"},
+             {Action::Turn, "TURN 90"},
+             {Action::Reset, "RESET VIEW"},
+             {Action::Dots, !guide ? "" : session_.guideVisible() ? "HIDE DOTS" : "SHOW DOTS"}}};
 }
 
 const char* App::hint() const {
@@ -101,33 +140,70 @@ const char* App::hint() const {
         if (deleting_) return "TAP THE SKETCH TO DELETE";
         return "TAP A SKETCH TO OPEN IT";
     }
-    if (session_.mode() == Session::Mode::Guide) return "DRAW A LINE. IT IS STRETCHED INTO A SURFACE.";
+    if (*session_.note()) return session_.note();
+    if (choice_ == Choice::Brush) return "CHOOSE A BRUSH AND A WIDTH";
+    if (choice_ == Choice::Tone) return "CHOOSE THE GREY FOR FILL AND PULL";
+    switch (session_.mode()) {
+        case Session::Mode::Guide: return "DRAW A LINE. IT IS STRETCHED INTO A SURFACE.";
+        case Session::Mode::Erase: return "RUB OUT INK, OR TAP A FACE TO REMOVE IT.";
+        case Session::Mode::Fill: return "TAP INSIDE A CLOSED LINE, OR DRAW ROUND AN AREA. FILL AGAIN: GREYS.";
+        case Session::Mode::Extrude: return "TURN TO THE SIDE, THEN DRAG FROM A LINE TO PULL IT INTO A SOLID.";
+        case Session::Mode::Draw: break;
+    }
     if (session_.document().guide() && session_.guideVisible())
         return "ON THE DOTS, INK FOLLOWS THE SURFACE. BESIDE THEM, IT IS FLAT.";
-    return "START OR END ON A LINE TO JOIN IT.  1 FINGER: ROTATE.  2: MOVE, ZOOM.";
+    return "HOLD THE PEN STILL AT THE END OF A LINE TO MAKE IT EXACT.";
+}
+
+Rect App::buttonArea(size_t row, size_t rows, size_t index, size_t count) const {
+    int height = (bar_.height() - kHintHeight) / static_cast<int>(rows);
+    int top = kHintHeight + static_cast<int>(row) * height;
+    int n = static_cast<int>(count), i = static_cast<int>(index);
+    return {i * bar_.width() / n + 3, top, (i + 1) * bar_.width() / n - 3, top + height - 6};
 }
 
 void App::pressBar(Vec2 p) {
-    std::vector<Button> all = buttons();
-    if (p.y < scene_.height() + kHintHeight) return;
-    int i = std::clamp(static_cast<int>(p.x * all.size() / bar_.width()), 0, int(all.size()) - 1);
-    if (!*all[i].label) return;
+    using Mode = Session::Mode;
+    auto rows = buttons();
+    float y = p.y - scene_.height() - kHintHeight;
+    if (y < 0) return;
+    size_t row = std::min(static_cast<size_t>(y * rows.size() / (bar_.height() - kHintHeight)), rows.size() - 1);
+    int count = static_cast<int>(rows[row].size());
+    const Button& button = rows[row][std::clamp(static_cast<int>(p.x * count / bar_.width()), 0, count - 1)];
+    if (!*button.label) return;
     bool wasDeleting = deleting_;
     deleting_ = false;
     marked_ = -1;
-    switch (all[i].action) {
+    // A second press puts a tool away.
+    auto choose = [&](Mode mode) { session_.setMode(session_.mode() == mode ? Mode::Draw : mode); };
+    switch (button.action) {
         case Action::None: break;
+        case Action::Brush:
+            if (session_.mode() == Mode::Draw) choice_ = Choice::Brush;
+            session_.setMode(Mode::Draw);
+            break;
+        case Action::Eraser: choose(Mode::Erase); break;
+        case Action::Fill:
+            if (session_.mode() == Mode::Fill) choice_ = Choice::Tone;
+            session_.setMode(Mode::Fill);
+            break;
+        case Action::Extrude: choose(Mode::Extrude); break;
+        case Action::Surface: choose(Mode::Guide); break;
+        case Action::Mirror: session_.toggleMirror(); break;
+        case Action::Depth: session_.toggleDepthCue(); break;
+        case Action::Light: session_.toggleLight(); break;
         case Action::Sketches:
             if (save()) openList();
             break;
         case Action::Undo: session_.undo(); break;
         case Action::Redo: session_.redo(); break;
-        case Action::Surface:
-            if (session_.mode() == Session::Mode::Guide) session_.cancelGuide();
-            else session_.newGuide();
-            break;
         case Action::Dots: session_.toggleGuideVisible(); break;
+        case Action::Turn: session_.turnQuarter(); break;
         case Action::Reset: session_.resetView(); break;
+        case Action::PickBrush: session_.setBrush(static_cast<::Brush>(button.value)); break;
+        case Action::PickSize: session_.setBrushSize(button.value); break;
+        case Action::PickTone: session_.setTone(button.value); break;
+        case Action::Done: choice_ = Choice::None; break;
         case Action::New: newSketch(); break;
         case Action::Previous: --page_; break;
         case Action::Next: ++page_; break;
@@ -169,6 +245,7 @@ void App::pressList(Vec2 p) {
 
 void App::openList() {
     entries_ = library_.list();
+    choice_ = Choice::None;
     screen_ = Screen::List;
     page_ = std::min(page_, pageCount() - 1);
     deleting_ = false;
@@ -235,7 +312,7 @@ void App::drawList() {
             Camera camera = sketch->camera(small.width(), small.height());
             view.open(std::move(sketch->document), camera);
             view.toggleGuideVisible();
-            SceneRenderer().update(view, small, true);
+            SceneRenderer().update(view, small);
             scene_.copy(small, picture.x0, picture.y0);
         } else {
             centredText(scene_, picture, "CANNOT READ", 3, true);
@@ -250,23 +327,61 @@ void App::drawList() {
 }
 
 void App::drawBar() {
-    std::vector<Button> all = buttons();
+    auto rows = buttons();
     std::string content = hint();
-    for (const Button& b : all) content += std::string("|") + b.label + (b.on ? "*" : "");
+    for (const auto& row : rows)
+        for (const Button& b : row) content += std::string("|") + b.label + (b.on ? "*" : "");
+    if (choice_ == Choice::Brush) content += std::to_string(int(session_.brush()));
     if (content == shownBar_) return;
     shownBar_ = content;
 
     bar_.fill({0, 0, bar_.width(), bar_.height()}, false);
     bar_.fill({0, 0, bar_.width(), 2}, true);
     centredText(bar_, {0, 0, bar_.width(), kHintHeight}, hint(), 3, true);
-    int count = static_cast<int>(all.size());
-    for (int i = 0; i < count; ++i) {
-        Rect r{i * bar_.width() / count + 4, kHintHeight, (i + 1) * bar_.width() / count - 4,
-               bar_.height() - 6};
-        if (!*all[i].label) continue;
-        if (all[i].on) bar_.fill(r, true);
-        else frame(bar_, r, 2);
-        centredText(bar_, r, all[i].label, kTextScale, !all[i].on);
+    for (size_t row = 0; row < rows.size(); ++row) {
+        for (size_t i = 0; i < rows[row].size(); ++i) {
+            const Button& b = rows[row][i];
+            if (!*b.label) continue;
+            Rect r = buttonArea(row, rows.size(), i, rows[row].size());
+            bool sample = b.action == Action::PickBrush || b.action == Action::PickSize || b.action == Action::PickTone;
+            if (sample) {
+                frame(bar_, r, b.on ? 7 : 2);
+                drawSample(r, b);
+            } else {
+                if (b.on) bar_.fill(r, true);
+                else frame(bar_, r, 2);
+                centredText(bar_, r, b.label, kTextScale, !b.on);
+            }
+        }
+    }
+}
+
+// Shows what a brush, a width or a grey looks like.
+void App::drawSample(Rect r, const Button& b) {
+    bool named = b.action != Action::PickSize;
+    if (named) centredText(bar_, {r.x0, r.y1 - 32, r.x1, r.y1 - 8}, b.label, 2, true);
+    if (b.action == Action::PickTone) {
+        std::vector<float> depth(static_cast<size_t>(bar_.width()) * bar_.height(), 1.0f);
+        Vec2 a{r.x0 + 20.0f, r.y0 + 12.0f}, c{r.x1 - 20.0f, r.y1 - 36.0f};
+        bar_.polygon({a, {c.x, a.y}, c, {a.x, c.y}}, kTones[b.value], {}, 0, depth);
+        return;
+    }
+    ::Brush brush = b.action == Action::PickBrush ? static_cast<::Brush>(b.value) : session_.brush();
+    float size = b.action == Action::PickSize ? kBrushSizes[b.value] : 1;
+    float middle = (r.y0 + (named ? r.y1 - 30 : r.y1)) / 2.0f, limit = named ? 18.0f : 32.0f;
+    auto mark = [&](float t) {
+        Mark m = markOf(brush, 0.15f + 0.75f * t, size);
+        m.radius = std::min(m.radius, limit);
+        return m;
+    };
+    constexpr int kSteps = 24;
+    auto at = [&](float t) {
+        return Vec2{r.x0 + 45 + (r.width() - 90) * t, middle + (named ? 5 : 0) * std::sin(t * 2 * kPi)};
+    };
+    for (int i = 0; i < kSteps; ++i) {
+        float t = static_cast<float>(i) / kSteps, u = static_cast<float>(i + 1) / kSteps;
+        Mark m = mark(t), n = mark(u);
+        bar_.line(at(t), m.radius, at(u), n.radius, {m.density, n.density, m.grain});
     }
 }
 
@@ -277,6 +392,11 @@ void App::update(int64_t now, const Show& show) {
     }
     if (saveAt_ >= 0 && now >= saveAt_ && !session_.penIsDown() && !viewMoving(now) && !penNear_)
         save();
+
+    if (penDrawing_ && restSince_ >= 0 && now - restSince_ >= kRestTime) {
+        session_.correct();
+        restSince_ = -1;  // until the pen moves on
+    }
 
     bool moving = viewMoving(now);
     if (screen_ == Screen::List) {
@@ -313,6 +433,8 @@ int64_t App::wait(int64_t now) const {
     int64_t due = -1;
     auto at = [&](int64_t t) { due = due < 0 ? t : std::min(due, t); };
     if (session_.animating()) at(lastFrame_ + frameInterval_);
+    if (session_.livePull() && lastFrame_ + frameInterval_ > now) at(lastFrame_ + frameInterval_);
+    if (penDrawing_ && restSince_ >= 0) at(restSince_ + kRestTime);
     if (gesture_.moving(now)) {
         at(gesture_.restsAt());
         // A finger position that has not been drawn yet.

@@ -16,10 +16,12 @@
 //   yaw, pitch, scale, target xyz
 //   guide present (0 or 1); if so: origin, u, v, axis (xyz each), half depth,
 //     profile point count, then x y for each
-//   stroke count; for each: point count, then position xyz, normal xyz, pressure
+//   stroke count; for each: brush, size, point count, then position xyz, normal xyz, pressure
+//   shape count; for each: closed (0 or 1), tone, extrusion xyz, point count, then xyz
+// Version 1 has no brush and size, and no shapes.
 namespace {
 constexpr char kMagic[] = "ORBL";
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 2;
 
 static_assert(sizeof(float) == 4 && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__);
 
@@ -48,6 +50,12 @@ public:
     Vec3 vec() {
         float x = f32(), y = f32(), z = f32();
         return {x, y, z};
+    }
+    // A choice out of `count`.
+    uint32_t choice(uint32_t count) {
+        uint32_t v = u32();
+        if (v >= count) ok = false;
+        return ok ? v : 0;
     }
     // A count of items of at least this many bytes, checked against what is left, so
     // that damaged data cannot ask for huge allocations.
@@ -78,7 +86,7 @@ private:
 
 Sketch Sketch::from(const Document& document, const Camera& c) {
     Sketch s;
-    s.document = Document(document.strokes(), document.guide());
+    s.document = Document(document.strokes(), document.guide(), document.shapes());
     s.yaw = c.yaw();
     s.pitch = c.pitch();
     s.scale = c.scale() / std::min(c.width(), c.height());
@@ -109,9 +117,19 @@ std::string encodeSketch(const Sketch& s) {
     }
     w.u32(static_cast<uint32_t>(s.document.strokes().size()));
     for (const Stroke& stroke : s.document.strokes()) {
+        w.u32(static_cast<uint32_t>(stroke.brush));
+        w.f32(stroke.size);
         w.u32(static_cast<uint32_t>(stroke.points.size()));
         for (const StrokePoint& p : stroke.points)
             w.vec(p.position), w.vec(p.normal), w.f32(p.pressure);
+    }
+    w.u32(static_cast<uint32_t>(s.document.shapes().size()));
+    for (const Shape& shape : s.document.shapes()) {
+        w.u32(shape.closed ? 1 : 0);
+        w.u32(static_cast<uint32_t>(shape.tone));
+        w.vec(shape.extrusion);
+        w.u32(static_cast<uint32_t>(shape.outline.size()));
+        for (Vec3 p : shape.outline) w.vec(p);
     }
     return std::move(w.data);
 }
@@ -120,11 +138,12 @@ std::optional<Sketch> decodeSketch(const std::string& data) {
     if (data.compare(0, 4, kMagic) != 0) return std::nullopt;
     Reader r(data);
     r.u32();
-    if (r.u32() != kVersion) return std::nullopt;
+    uint32_t version = r.u32();
+    if (version < 1 || version > kVersion) return std::nullopt;
     Sketch s;
     s.yaw = r.f32(), s.pitch = r.f32(), s.scale = r.f32(), s.target = r.vec();
     std::optional<ExtrudedGuide> guide;
-    if (r.u32()) {
+    if (r.choice(2)) {
         guide.emplace();
         guide->origin = r.vec(), guide->u = r.vec(), guide->v = r.vec(), guide->axis = r.vec();
         guide->halfDepth = r.f32();
@@ -134,13 +153,28 @@ std::optional<Sketch> decodeSketch(const std::string& data) {
     }
     std::vector<Stroke> strokes(r.count(4));
     for (Stroke& stroke : strokes) {
+        // Version 1 was only ever used on a screen 1404 pixels wide.
+        stroke.size = 1 / (s.scale * 1404);
+        if (version > 1) {
+            stroke.brush = static_cast<Brush>(r.choice(kBrushes));
+            stroke.size = r.f32();
+        }
         stroke.points.resize(r.count(28));
         for (StrokePoint& p : stroke.points)
             p.position = r.vec(), p.normal = r.vec(), p.pressure = r.f32();
         if (stroke.points.empty()) return std::nullopt;
     }
-    if (!r.ok || !r.atEnd()) return std::nullopt;
-    s.document = Document(std::move(strokes), std::move(guide));
+    std::vector<Shape> shapes(version > 1 ? r.count(24) : 0);
+    for (Shape& shape : shapes) {
+        shape.closed = r.choice(2);
+        shape.tone = static_cast<int>(r.choice(kToneCount));
+        shape.extrusion = r.vec();
+        shape.outline.resize(r.count(12));
+        for (Vec3& p : shape.outline) p = r.vec();
+        if (shape.outline.size() < (shape.closed ? 3u : 2u)) return std::nullopt;
+    }
+    if (!r.ok || !r.atEnd() || !(s.scale > 0)) return std::nullopt;
+    s.document = Document(std::move(strokes), std::move(guide), std::move(shapes));
     return s;
 }
 

@@ -1,6 +1,9 @@
 #include "render/canvas.h"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <numeric>
 #include <utility>
 
 Canvas::Canvas(int width, int height)
@@ -12,6 +15,43 @@ Rect unite(Rect a, Rect b) {
     if (a.empty()) return b;
     if (b.empty()) return a;
     return {std::min(a.x0, b.x0), std::min(a.y0, b.y0), std::max(a.x1, b.x1), std::max(a.y1, b.y1)};
+}
+
+// An even pattern (Bayer's 8x8 matrix): a pixel is black if the grey exceeds this.
+float evenThreshold(int x, int y) {
+    int v = 0, a = x ^ y;
+    for (int bit = 0; bit < 3; ++bit) v = v << 2 | (a >> bit & 1) << 1 | (y >> bit & 1);
+    return (v + 0.5f) / 64;
+}
+
+// The same with the irregularity of paper: slightly blotchy noise, ranked so that every
+// grey keeps its density.
+constexpr int kGrain = 128;
+const std::array<float, kGrain * kGrain>& grain() {
+    static const auto table = [] {
+        constexpr int n = kGrain * kGrain;
+        std::vector<float> noise(n), blurred(n);
+        uint32_t seed = 12345;
+        for (float& v : noise) {
+            seed ^= seed << 13, seed ^= seed >> 17, seed ^= seed << 5;
+            v = static_cast<float>(seed >> 8) / (1 << 24);
+        }
+        for (int y = 0; y < kGrain; ++y)
+            for (int x = 0; x < kGrain; ++x) {
+                float sum = 0;
+                for (int dy = 0; dy < 3; ++dy)
+                    for (int dx = 0; dx < 3; ++dx)
+                        sum += noise[(y + dy) % kGrain * kGrain + (x + dx) % kGrain];
+                blurred[y * kGrain + x] = sum / 9 * 2 + noise[y * kGrain + x] * 0.7f;
+            }
+        std::vector<int> order(n);
+        std::iota(order.begin(), order.end(), 0);
+        std::sort(order.begin(), order.end(), [&](int a, int b) { return blurred[a] < blurred[b]; });
+        std::array<float, kGrain * kGrain> out{};
+        for (int i = 0; i < n; ++i) out[order[i]] = (i + 0.5f) / n;
+        return out;
+    }();
+    return table;
 }
 }  // namespace
 
@@ -52,7 +92,7 @@ void Canvas::square(Vec2 c, int size) {
     markDirty(r);
 }
 
-void Canvas::line(Vec2 a, float ra, Vec2 b, float rb) {
+void Canvas::line(Vec2 a, float ra, Vec2 b, float rb, const Ink& ink) {
     // Below this radius a line can slip between pixel centres and show gaps.
     constexpr float kMinRadius = 0.71f;
     ra = std::max(ra, kMinRadius);
@@ -74,6 +114,8 @@ void Canvas::line(Vec2 a, float ra, Vec2 b, float rb) {
     // Horizontal half-width of the infinite band of radius r around the line.
     float half = steep ? r * std::sqrt(len2) / std::abs(d.y) : 0;
 
+    const bool plain = !ink.depth && !ink.white && ink.densityA >= 1 && ink.densityB >= 1;
+    const float* paper = ink.grain ? grain().data() : nullptr;
     Rect drawn{width_, height_, 0, 0};
     for (int y = y0; y <= y1; ++y) {
         int from = x0, to = x1;
@@ -92,7 +134,16 @@ void Canvas::line(Vec2 a, float ra, Vec2 b, float rb) {
             Vec2 off = rel - d * t;
             float rt = ra + (rb - ra) * t;
             if (dot(off, off) > rt * rt) continue;
-            p[x] = 0;
+            if (!plain) {
+                float density = ink.densityA + (ink.densityB - ink.densityA) * t;
+                if (density < 1 && !ink.white &&
+                    density <= (paper ? paper[y % kGrain * kGrain + x % kGrain] : evenThreshold(x, y)))
+                    continue;
+                if (ink.depth && ink.depthA + (ink.depthB - ink.depthA) * t >
+                                     ink.depth[static_cast<size_t>(y) * width_ + x])
+                    continue;
+            }
+            p[x] = ink.white ? 255 : 0;
             drawn = {std::min(drawn.x0, x), std::min(drawn.y0, y), std::max(drawn.x1, x + 1),
                      std::max(drawn.y1, y + 1)};
         }
@@ -135,4 +186,39 @@ void Canvas::copy(const Canvas& from, int x, int y) {
         std::copy(source, source + r.width(), &pixels_[static_cast<size_t>(row) * width_ + r.x0]);
     }
     markDirty(r);
+}
+
+void Canvas::polygon(const std::vector<Vec2>& points, float grey, DepthPlane plane, float slack,
+                     std::vector<float>& depth) {
+    float top = points[0].y, bottom = top;
+    for (Vec2 p : points) top = std::min(top, p.y), bottom = std::max(bottom, p.y);
+    int y0 = static_cast<int>(std::ceil(std::clamp(top, 0.0f, static_cast<float>(height_))));
+    int y1 = static_cast<int>(std::floor(std::clamp(bottom, -1.0f, height_ - 1.0f)));
+    Rect drawn{width_, height_, 0, 0};
+    std::vector<float> crossings;
+    for (int y = y0; y <= y1; ++y) {
+        crossings.clear();
+        for (size_t i = 0, j = points.size() - 1; i < points.size(); j = i++) {
+            Vec2 a = points[i], b = points[j];
+            if ((a.y > y) != (b.y > y)) crossings.push_back((b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x);
+        }
+        std::sort(crossings.begin(), crossings.end());
+        uint8_t* p = &pixels_[static_cast<size_t>(y) * width_];
+        float* z = &depth[static_cast<size_t>(y) * width_];
+        for (size_t i = 0; i + 1 < crossings.size(); i += 2) {
+            // Half a pixel more at each side, so that neighbours leave no gap.
+            float left = std::clamp(crossings[i] - 0.5f, 0.0f, static_cast<float>(width_));
+            float right = std::clamp(crossings[i + 1] + 0.5f, -1.0f, width_ - 1.0f);
+            int from = static_cast<int>(std::ceil(left)), to = static_cast<int>(std::floor(right));
+            for (int x = from; x <= to; ++x) {
+                float d = plane.at + plane.dx * x + plane.dy * y;
+                if (d > z[x] + slack) continue;
+                z[x] = std::min(z[x], d);
+                p[x] = grey > evenThreshold(x, y) ? 0 : 255;
+            }
+            if (from <= to)
+                drawn = {std::min(drawn.x0, from), std::min(drawn.y0, y), std::max(drawn.x1, to + 1), y + 1};
+        }
+    }
+    markDirty(drawn);
 }

@@ -124,8 +124,11 @@ int main() {
 
         bool strokeEnded = false;
         for (const PenSample& s : samples) {
-            if (s.kind == PenSample::Down) app.penDown(s.position, s.pressure, now());
-            if (s.kind == PenSample::Move) app.penMove(s.position, s.pressure);
+            if (s.kind == PenSample::Down) {
+                app.penDown(s.position, s.pressure, now(), s.eraser);
+                if (s.eraser) std::fprintf(stderr, "orbiline: eraser down\n");
+            }
+            if (s.kind == PenSample::Move) app.penMove(s.position, s.pressure, now());
             if (s.kind == PenSample::Up) {
                 app.penUp(now());
                 strokeEnded = true;

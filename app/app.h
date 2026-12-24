@@ -17,8 +17,8 @@ class App {
 public:
     App(int width, int height, const std::string& directory);
 
-    void penDown(Vec2 p, float pressure, int64_t now);
-    void penMove(Vec2 p, float pressure);
+    void penDown(Vec2 p, float pressure, int64_t now, bool eraser = false);
+    void penMove(Vec2 p, float pressure, int64_t now);
     void penUp(int64_t now);
     // Fingers are ignored while the pen is near, and shortly afterwards.
     void setPenNear(bool near, int64_t now);
@@ -35,7 +35,7 @@ public:
     // True once each time the view has come to rest and the screen should be cleaned of
     // the traces that fast refreshes leave.
     bool takeCleanRequest(int64_t now);
-    bool viewMoving(int64_t now) const { return session_.animating() || gesture_.moving(now); }
+    bool viewMoving(int64_t now) const { return session_.animating() || session_.livePull() || gesture_.moving(now); }
     int framesDrawn() const { return frames_; }  // of a moving view, since it last rested
 
     // Writes the open sketch if it changed. False if that failed.
@@ -47,17 +47,24 @@ public:
 private:
     enum class Screen { Drawing, List };
     enum class Action {
-        None, Sketches, Undo, Redo, Surface, Dots, Reset,  // drawing
-        New, Previous, Next, Delete                        // list
+        None,
+        Brush, Eraser, Fill, Extrude, Surface, Mirror, Depth, Light,   // drawing, first row
+        Sketches, Undo, Redo, Dots, Turn, Reset,                       // second row
+        PickBrush, PickSize, PickTone, Done,                           // choices
+        New, Previous, Next, Delete                                    // list
     };
     struct Button {
         Action action;
-        const char* label;
-        bool on;
+        const char* label;  // empty for a gap
+        bool on = false;
+        int value = 0;
     };
 
     bool onBar(Vec2 p) const { return p.y >= scene_.height(); }
-    std::vector<Button> buttons() const;
+    // Rows of equally wide buttons.
+    std::vector<std::vector<Button>> buttons() const;
+    Rect buttonArea(size_t row, size_t rows, size_t index, size_t count) const;  // on the bar
+    void drawSample(Rect r, const Button& button);
     const char* hint() const;
     void pressBar(Vec2 p);
     void pressList(Vec2 p);
@@ -89,9 +96,13 @@ private:
     int marked_ = -1;  // entry to delete if it is tapped again
     bool listChanged_ = false;
 
+    enum class Choice { None, Brush, Tone } choice_ = Choice::None;
     std::string shownBar_;
     bool penNear_ = false, penDrawing_ = false;
     int64_t penLeft_ = -1;
+    // Where the pen has been resting, and since when; -1 if resting does nothing more.
+    Vec2 restAt_;
+    int64_t restSince_ = -1;
     int64_t frameInterval_ = 16000;
     int64_t lastFrame_ = 0;
     int64_t lastTick_ = -1;

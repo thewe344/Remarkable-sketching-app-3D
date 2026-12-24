@@ -7,6 +7,9 @@
 #include <vector>
 
 #include "app/app.h"
+#include "core/anchor.h"
+#include "core/correct.h"
+#include "core/eraser.h"
 #include "core/file.h"
 #include "tests/check.h"
 
@@ -495,8 +498,10 @@ void joiningInk() {
                 CHECK(near(joint.points.back().position, far, 20 / unit));
             }
 
-    // Depth is all that changes, so what is on the screen stays right.
+    // Depth is all that changes, so what is on the screen stays right, except that the
+    // depth cue is brought up to date only by the next full drawing.
     Session s(W, H);
+    s.toggleDepthCue();
     drag(s, {{300, 500}, {500, 500}});
     s.orbit({500, 200});
     Canvas canvas(W, H), fresh(W, H);
@@ -524,6 +529,276 @@ void joiningInk() {
     CHECK(near(turnBy(45), 45, 0.01f) && near(turnBy(78), 78, 0.01f));
 }
 
+std::vector<Vec2> ring(Vec2 c, float rx, float ry, float start = 1, float wobble = 0) {
+    std::vector<Vec2> out;
+    for (int i = 0; i <= 90; ++i) {
+        float a = start + i * kPi / 45, k = 1 + wobble * std::sin(5 * a);
+        out.push_back({c.x + rx * k * std::cos(a), c.y + ry * k * std::sin(a)});
+    }
+    return out;
+}
+std::vector<Vec2> box(float x0, float y0, float x1, float y1) {
+    return {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}, {x0, y0}};
+}
+void quarter(Session& s) {
+    s.turnQuarter();
+    settle(s);
+}
+Vec2 onScreen(const Session& s, Vec3 p) {
+    Vec3 q = s.camera().project(p);
+    return {q.x, q.y};
+}
+
+void corrections() {
+    // A wavy line, close to level.
+    std::vector<Vec2> line;
+    for (int x = 200; x <= 900; x += 5) line.push_back({float(x), 500 + 9 * std::sin(x * 0.02f)});
+    auto out = correctLine(line);
+    CHECK(out && out->size() == 2 && out->front().x == 200 && out->back().x == 900);
+
+    out = correctLine(ring({500, 600}, 210, 200, 1, 0.02f));
+    CHECK(out && out->size() > 20);
+    if (out)
+        for (Vec2 p : *out) CHECK(near(length(p - Vec2{500, 600}), 205, 6));
+
+    out = correctLine(ring({500, 600}, 300, 150));
+    CHECK(out && out->size() > 20);
+    if (out)
+        for (Vec2 p : *out) CHECK(near(std::hypot((p.x - 500) / 300, (p.y - 600) / 150), 1, 0.05f));
+
+    // A crooked rectangle, begun in the middle of a side.
+    out = correctLine({{500, 200}, {805, 208}, {795, 600}, {204, 607}, {196, 204}, {490, 197}});
+    CHECK(out && out->size() == 5);
+    if (out && out->size() == 5)
+        for (int i = 0; i < 4; ++i) {
+            Vec2 d = (*out)[i + 1] - (*out)[i];
+            CHECK(std::min(std::abs(d.x), std::abs(d.y)) < 0.1f && length(d) > 350);
+        }
+    out = correctLine({{500, 200}, {800, 700}, {200, 700}, {498, 203}});
+    CHECK(out && out->size() == 4);  // a triangle
+
+    CHECK(!correctLine({{0, 0}, {5, 5}}));
+    CHECK(!correctLine({{0, 0}, {300, 300}, {600, 0}, {900, 300}}));  // a zigzag
+
+    // While drawing. What the pen does afterwards does not matter.
+    Session s(W, H);
+    s.penDown(line[0], 0.5f);
+    for (Vec2 p : line) s.penMove(p, 0.5f);
+    CHECK(s.correct() && !s.correct());
+    s.penMove({950, 700}, 0.5f);
+    s.penUp();
+    CHECK(s.document().strokes().size() == 1);
+    for (const auto& p : s.document().strokes()[0].points)
+        CHECK(near(onScreen(s, p.position).y, line.front().y + (line.back().y - line.front().y) *
+                                                                (onScreen(s, p.position).x - 200) / 700, 0.1f));
+}
+
+void erasing() {
+    Session s(W, H);
+    drag(s, {{200, 500}, {1000, 500}});
+    drag(s, {{200, 900}, {1000, 900}});
+    s.setMode(Session::Mode::Erase);
+    drag(s, {{600, 400}, {600, 600}});
+    const auto& strokes = s.document().strokes();
+    CHECK(strokes.size() == 3);  // cut in two, and the other line whole
+    if (strokes.size() != 3) return;
+    CHECK(near(onScreen(s, strokes[0].points.back().position).x, 600 - kEraserRadiusPx, 4));
+    CHECK(near(onScreen(s, strokes[1].points.front().position).x, 600 + kEraserRadiusPx, 4));
+    CHECK(near(onScreen(s, strokes[2].points.front().position).y, 900));
+    s.undo();
+    CHECK(strokes.size() == 2 && near(onScreen(s, strokes[1].points[0].position).y, 900));
+    s.redo();
+    CHECK(strokes.size() == 3);
+    uint64_t changes = s.document().changes();
+    drag(s, {{600, 1200}, {700, 1200}});  // nothing there
+    CHECK(s.document().changes() == changes);
+    drag(s, {{180, 500}, {1020, 500}});  // all of it
+    CHECK(strokes.size() == 1);
+
+    // Zoomed in, points are far apart.
+    s.setMode(Session::Mode::Draw);
+    s.zoomAt(8, {600, 900});
+    s.penDown({600, 800}, 0.5f, true);  // the pen's other end
+    s.penMove({600, 1000}, 0.5f);
+    s.penUp();
+    CHECK(s.mode() == Session::Mode::Draw && strokes.size() == 2);
+    if (strokes.size() == 2) CHECK(near(onScreen(s, strokes[0].points.back().position).x, 600 - kEraserRadiusPx, 4));
+}
+
+// A cylinder, the way the hint says: circle, turn, pull.
+void solids() {
+    for (float cx : {702.0f, 450.0f}) {
+        Session s(W, H);
+        float unit = s.camera().scale();
+        drag(s, ring({cx, 800}, 200, 200));
+        s.setMode(Session::Mode::Extrude);
+        drag(s, {{cx, 800}, {cx + 200, 800}});
+        CHECK(s.document().shapes().empty() && *s.note());  // face-on
+        quarter(s);
+        CHECK(near(s.camera().yaw(), kPi / 2) && near(s.camera().pitch(), 0));
+        Vec2 top = onScreen(s, {(cx - W / 2.0f) / unit, (H / 2.0f - 600) / unit, 0});
+        drag(s, {top, top + Vec2{100, 5}, top + Vec2{-300, 5}});
+        CHECK(!*s.note() && s.document().shapes().size() == 1 && s.document().strokes().size() == 2);
+        if (s.document().shapes().empty()) return;
+        const Shape& shape = s.document().shapes()[0];
+        CHECK(shape.closed && near(length(shape.extrusion), 300 / unit, 2 / unit));
+        for (size_t i = 0; i < shape.outline.size(); ++i) CHECK(!shape.corner(i));
+        // The far circle is ink of the same form.
+        for (const auto& p : s.document().strokes()[1].points)
+            CHECK(near(std::hypot(p.position.x - (cx - W / 2.0f) / unit, p.position.y - (H / 2.0f - 800) / unit),
+                       200 / unit, 3 / unit));
+
+        // Ink on the side of it follows the round.
+        s.setMode(Session::Mode::Draw);
+        Vec2 middle{top.x - 150, 800};
+        drag(s, {{middle.x, middle.y - 150}, {middle.x, middle.y + 150}});
+        CHECK(s.document().strokes().size() == 3);
+        for (const auto& p : s.document().strokes().back().points)
+            CHECK(near(std::hypot(p.position.x - (cx - W / 2.0f) / unit, p.position.y - (H / 2.0f - 800) / unit),
+                       200 / unit, 4 / unit));
+        // From the other side it cannot be seen, or erased, or joined.
+        quarter(s);
+        quarter(s);
+        auto faces = facesOf(s.document().shapes());
+        Vec3 mark = s.document().strokes().back().points[20].position;
+        CHECK(isHidden(s.camera(), faces, mark));
+        s.setMode(Session::Mode::Erase);
+        Vec2 at = onScreen(s, mark);
+        drag(s, {at - Vec2{0, 30}, at + Vec2{0, 30}});
+        CHECK(s.document().strokes().size() == 3 && s.document().shapes().size() == 1);
+        drag(s, {at});  // a tap takes the shape away
+        CHECK(s.document().shapes().empty() && s.document().strokes().size() == 3);
+        s.undo();
+        CHECK(s.document().shapes().size() == 1);
+    }
+
+    // A box has edges along its corners, and hides what is behind it.
+    Session s(W, H);
+    drag(s, {{500, 600}, {800, 600}});  // behind, once the box is pulled forward
+    drag(s, box(400, 500, 900, 1000));
+    quarter(s);
+    s.setMode(Session::Mode::Extrude);
+    Vec2 side = onScreen(s, {0, 0, 0});
+    drag(s, {{side.x, 700}, {side.x - 400, 700}});
+    CHECK(s.document().strokes().size() == 7 && s.document().shapes().size() == 1);
+    for (int i = 0; i < 3; ++i) quarter(s);
+    CHECK(near(std::remainder(s.camera().yaw(), 2 * kPi), 0));
+    if (s.document().shapes().empty()) return;
+    bool forward = s.document().shapes()[0].extrusion.z > 0;
+    if (!forward) quarter(s), quarter(s);
+    CHECK(isHidden(s.camera(), facesOf(s.document().shapes()), {0, (H / 2.0f - 600) / 702, 0}) == forward);
+    if (s.light()) s.toggleLight();
+    Canvas c(W, H);
+    SceneRenderer().update(s, c);
+    auto black = [&](int x0, int y0, int x1, int y1) {
+        int n = 0;
+        for (int y = y0; y < y1; ++y) n += static_cast<int>(std::count(c.row(y) + x0, c.row(y) + x1, 0));
+        return n;
+    };
+    CHECK(black(520, 520, 780, 980) == 0);
+    CHECK(black(380, 520, 1020, 980) > 500);
+
+    // An open line becomes a wall.
+    Session w(W, H);
+    drag(w, {{300, 500}, {500, 700}, {900, 700}});
+    quarter(w);
+    w.setMode(Session::Mode::Extrude);
+    Vec2 end = onScreen(w, w.document().strokes()[0].points.back().position);
+    drag(w, {end, end + Vec2{250, 0}});
+    CHECK(w.document().shapes().size() == 1 && !w.document().shapes()[0].closed);
+    CHECK(w.document().strokes().size() == 5);  // the line, its copy, two ends and a corner
+}
+
+void filling() {
+    Session s(W, H);
+    s.setMode(Session::Mode::Fill);
+    drag(s, {{600, 600}});
+    CHECK(*s.note() && s.document().empty());
+    s.setMode(Session::Mode::Draw);
+    drag(s, box(300, 300, 900, 900));
+    drag(s, box(400, 400, 600, 600));
+    s.setMode(Session::Mode::Fill);
+    s.setTone(2);
+    drag(s, {{800, 800}});
+    CHECK(s.document().shapes().size() == 1 && !*s.note());
+    s.setTone(4);
+    drag(s, {{500, 500}});  // the smaller one, inside the first
+    CHECK(s.document().shapes().size() == 2);
+    CHECK(s.document().shapes()[1].tone == 4 && area({{0, 0}, {2, 0}, {2, 3}, {0, 3}}) == 6);
+    s.setTone(1);
+    drag(s, {{500, 500}});  // again: another grey
+    CHECK(s.document().shapes().size() == 2 && s.document().shapes()[1].tone == 1);
+    s.undo();
+    CHECK(s.document().shapes()[1].tone == 4);
+
+    s.toggleLight();
+    Canvas c(W, H);
+    SceneRenderer().update(s, c);
+    auto grey = [&](int x0, int y0) {
+        int n = 0;
+        for (int y = y0; y < y0 + 64; ++y) n += static_cast<int>(std::count(c.row(y) + x0, c.row(y) + x0 + 64, 0));
+        return n / 4096.0f;
+    };
+    CHECK(near(grey(700, 700), kTones[2], 0.02f) && grey(460, 460) == 1 && grey(1000, 1000) == 0);
+}
+
+void mirroring() {
+    Session s(W, H);
+    s.toggleMirror();
+    drag(s, {{900, 500}, {1100, 700}});
+    CHECK(s.document().strokes().size() == 2);
+    if (s.document().strokes().size() != 2) return;
+    Vec3 a = s.document().strokes()[0].points.back().position, b = s.document().strokes()[1].points.back().position;
+    CHECK(near(a.x, -b.x) && near(a.y, b.y) && near(a.z, b.z) && a.x > 0.1f);
+    s.undo();  // both at once
+    CHECK(s.document().empty());
+}
+
+void brushes() {
+    // Every brush leaves ink, incremental drawing equals a fresh one, and pressing harder
+    // makes a pencil darker.
+    for (int i = 0; i < kBrushes; ++i) {
+        Session s(W, H);
+        s.setBrush(static_cast<Brush>(i));
+        auto ink = [&](float pressure) {
+            Canvas c(W, H), fresh(W, H);
+            SceneRenderer renderer;
+            s.penDown({300, 500}, pressure);
+            for (int x = 300; x <= 800; x += 25) {
+                s.penMove({float(x), 500}, pressure);
+                renderer.update(s, c);
+            }
+            s.penUp();
+            renderer.update(s, c);
+            SceneRenderer().update(s, fresh);
+            auto p = pixels(c);
+            CHECK(p == pixels(fresh));
+            s.undo();
+            return std::count(p.begin(), p.end(), 0);
+        };
+        auto light = ink(0.2f), hard = ink(0.9f);
+        CHECK(light > 300 && hard >= light);
+        bool pressed = i != int(Brush::Fineliner) && i != int(Brush::Marker);
+        CHECK(!pressed || hard > light * 3 / 2);
+    }
+
+    // With the depth cue, the farther of two equal lines has less ink.
+    Session s(W, H);
+    drag(s, {{300, 500}, {900, 500}});
+    std::vector<Stroke> two = s.document().strokes();
+    two.push_back(two[0]);
+    for (auto& p : two[1].points) p.position = p.position + Vec3{0, -0.5f, -1.5f};
+    s.open(Document(two, std::nullopt), s.camera());
+    Canvas c(W, H);
+    SceneRenderer().update(s, c);
+    auto rows = [&](int y0, int y1) {
+        long n = 0;
+        for (int y = y0; y < y1; ++y) n += std::count(c.row(y), c.row(y) + W, 0);
+        return n;
+    };
+    CHECK(rows(480, 520) * 2 > 3 * rows(520, 1200) && rows(520, 1200) > 100);
+}
+
 struct TemporaryDirectory {
     std::string path = "/tmp/orbiline-test-XXXXXX";
     TemporaryDirectory() { CHECK(mkdtemp(&path[0])); }
@@ -533,6 +808,12 @@ struct TemporaryDirectory {
 void files() {
     Session s(W, H);
     drag(s, {{600, 900}, {800, 950}}, 0.7f);
+    s.setBrush(Brush::Pencil);
+    s.setBrushSize(2);
+    s.setMode(Session::Mode::Fill);
+    s.setTone(3);
+    drag(s, {{200, 200}, {400, 200}, {400, 400}, {200, 400}, {200, 200}});
+    CHECK(s.document().shapes().size() == 1);
     s.pan({40, 60});
     s.newGuide();
     drag(s, {{600, 900}, {700, 800}, {800, 900}});
@@ -556,14 +837,24 @@ void files() {
     for (size_t n = 0; n < data.size(); n += 1 + n / 50) CHECK(!decodeSketch(data.substr(0, n)));
     CHECK(!decodeSketch(data + "x"));
     std::string newer = data;
-    newer[4] = 2;
+    newer[4] = 3;
     CHECK(!decodeSketch(newer));
     for (size_t at = 0; at + 4 <= data.size(); at += 4) {
         std::string bad = data;
         bad.replace(at, 4, "\xff\xff\xff\xff");  // a huge count, and not a number
-        bool flag = at == 32;                      // guide present
-        CHECK(flag || !decodeSketch(bad));
+        CHECK(!decodeSketch(bad));
     }
+
+    // Sketches from the first version, which had only positions, normals and pressure.
+    std::string old = "ORBL";
+    auto put = [&](auto v) { old.append(reinterpret_cast<const char*>(&v), 4); };
+    put(uint32_t{1});
+    for (float v : {0.1f, 0.2f, 0.5f, 0.0f, 0.0f, 0.0f}) put(v);
+    for (uint32_t v : {0u, 1u, 1u}) put(v);
+    for (float v : {1.0f, 2.0f, 3.0f, 0.0f, 0.0f, 1.0f, 0.5f}) put(v);
+    auto first = decodeSketch(old);
+    CHECK(first && first->document.strokes().size() == 1 && first->document.strokes()[0].brush == Brush::Pen);
+    CHECK(first && near(first->document.strokes()[0].size * first->camera(W, H).scale(), 1));
 
     TemporaryDirectory dir;
     CHECK(saveSketch(dir.path + "/a", *decodeSketch(data)));
@@ -599,11 +890,14 @@ struct User {
     }
     void stroke(std::vector<Vec2> px) {
         app.penDown(px[0], 0.5f, now);
-        for (Vec2 p : px) app.penMove(p, 0.5f);
+        for (Vec2 p : px) app.penMove(p, 0.5f, now);
         app.penUp(now);
         run(20);
     }
-    void press(int button, int of) { stroke({{(button + 0.5f) * W / of, H - 50.0f}}); }
+    // The drawing screen has rows of eight and six buttons, the list one of four.
+    static Vec2 tool(int i) { return {(i + 0.5f) * W / 8, H - 120.0f}; }
+    void press(int button, int of) { stroke({{(button + 0.5f) * W / of, H - 40.0f}}); }
+    void pressTool(int i) { stroke({tool(i)}); }
     void fingerTap(Vec2 p) {
         app.touch(1, p, now);
         now += 50000;
@@ -654,13 +948,41 @@ void application() {
         u.run(1000);
         CHECK(u.cleans == 1);
 
-        u.press(3, 6);
+        u.pressTool(4);
         u.stroke({{700, 600}, {700, 1200}});
         CHECK(u.app.session().document().guide() && u.app.session().animating());
         u.run(1000);
         CHECK(!u.app.session().animating());
-        u.press(4, 6);
+        u.press(5, 6);
         CHECK(!u.app.session().guideVisible());
+        // Tools: brush choice, eraser by either end of the pen, and holding still.
+        u.pressTool(0);
+        u.press(2, 5);  // width
+        CHECK(u.app.session().brushSize() == 2);
+        u.pressTool(3);  // of the brushes' six, this position is the third
+        CHECK(u.app.session().brush() == Brush::Pencil);
+        u.press(4, 5);  // done
+        u.pressTool(1);
+        CHECK(u.app.session().mode() == Session::Mode::Erase);
+        u.pressTool(1);
+        CHECK(u.app.session().mode() == Session::Mode::Draw);
+        size_t before = u.strokes();
+        u.app.penDown({200, 1300}, 0.5f, u.now);
+        for (int x = 200; x <= 800; x += 10) u.app.penMove({float(x), 1300 + 12 * std::sin(x * 0.01f)}, 0.5f, u.now);
+        u.run(1000);
+        u.app.penUp(u.now);
+        u.run(20);
+        CHECK(u.strokes() == before + 1);
+        Vec3 bent = u.app.session().document().strokes().back().points[60].position;
+        Vec3 a = u.app.session().document().strokes().back().points.front().position;
+        Vec3 b = u.app.session().document().strokes().back().points.back().position;
+        CHECK(near(length(cross(bent - a, normalize(b - a))), 0, 1e-3f));
+        u.app.penDown({500, 1250}, 0.5f, u.now, true);
+        u.app.penMove({500, 1350}, 0.5f, u.now);
+        u.app.penUp(u.now);
+        u.run(20);
+        CHECK(u.strokes() == before + 2);
+
         u.press(0, 6);  // to the list, which saves
         u.press(0, 4);  // new
         u.stroke({{300, 300}, {500, 900}});
@@ -672,11 +994,11 @@ void application() {
     {
         User u(dir.path);  // starts with the list, the latest first
         u.stroke({{200, 300}});
-        CHECK(u.strokes() == 2 || u.strokes() == 1);
+        CHECK(u.strokes() == 2 || u.strokes() == 3);
         size_t first = u.strokes();
         u.press(0, 6);
         u.stroke({{700, 300}});
-        CHECK(u.strokes() + first == 3);
+        CHECK(u.strokes() + first == 5);
         CHECK(library.list().size() == 2);
         u.press(0, 6);
 
@@ -706,6 +1028,12 @@ int main() {
     canvasLines();
     incrementalDrawingMatchesFull();
     joiningInk();
+    corrections();
+    erasing();
+    solids();
+    filling();
+    mirroring();
+    brushes();
     gestures();
     files();
     application();

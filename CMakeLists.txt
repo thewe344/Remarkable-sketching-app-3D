@@ -16,10 +16,10 @@ add_compile_options(-Wall -Wextra)
 
 add_library(orbiline_core STATIC
   core/camera.cpp core/guide.cpp core/stroke.cpp core/document.cpp core/session.cpp
-  core/anchor.cpp core/file.cpp core/gesture.cpp)
+  core/anchor.cpp core/correct.cpp core/eraser.cpp core/shape.cpp core/file.cpp core/gesture.cpp)
 target_include_directories(orbiline_core PUBLIC ${CMAKE_SOURCE_DIR})
 
-add_library(orbiline_render STATIC render/canvas.cpp render/text.cpp render/scene_renderer.cpp)
+add_library(orbiline_render STATIC render/canvas.cpp render/text.cpp render/brush.cpp render/scene_renderer.cpp)
 target_link_libraries(orbiline_render PUBLIC orbiline_core)
 
 add_library(orbiline_app STATIC app/app.cpp app/library.cpp)

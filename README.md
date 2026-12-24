@@ -76,18 +76,31 @@ On a reMarkable 2 with 3.27.3.0, the first version took 1.1 ms (median) per pen 
 ## Use
 
 The pen draws ink on a flat sheet that faces you. Turn the view and the sheet turns too,
-so new ink lands at the new angle.
+so new ink lands at the new angle. A line that starts or ends on ink joins it there in
+depth as well; a line that touches nothing goes through the middle of the screen. Ink
+drawn over a solid or a filled area lies on it. The other end of the pen, or its side
+button, always erases.
 
-A line that starts or ends on ink joins it there in depth as well. To make a cylinder, draw
-a circle, turn to the side, and draw outwards from the top and the bottom of what now looks
-like a line. A straight line between two pieces of ink joins both. A line that touches no
-ink goes through the point at the middle of the screen. The view squares up by itself when
-you let go within 8 degrees of a front, side, top or back view.
+| Button | What it does |
+| --- | --- |
+| Brush | Draw. Press again to choose pen, fineliner, pencil, brush, marker or charcoal, and one of four widths |
+| Eraser | Rubs out the ink it passes over, except ink hidden behind a surface. A tap removes a filled area or solid |
+| Fill | Tap inside a closed line to fill it, or draw round an area. Tap a surface to change its grey. Press again to choose the grey |
+| Pull | Drag from a line to pull it straight out: a closed line becomes a solid, an open one a wall |
+| Surface | Stretches the next line into a dotted surface to draw on, and turns the view 35 degrees |
+| Mirror | New ink and shapes also appear on the other side of the dotted plane |
+| Depth | Lines get thinner with distance |
+| Light | Shades surfaces by the direction they face |
+| Turn 90 | Turns to the next side |
 
-**Surface** stretches the next line you draw into a dotted surface, away from you, and
-turns the view 35 degrees to show it. Ink that starts on the dots follows the surface; ink
-that starts beside them is flat. **Hide dots** puts the surface away, and all ink is flat.
-There is one surface at a time: a new one replaces it, and undo brings the old one back.
+Hold the pen still for a moment at the end of a line to make it exact: a straight line,
+circle, ellipse, rectangle or other straight-sided shape.
+
+To make a cylinder: draw a circle, press **Turn 90**, press **Pull**, and drag sideways from
+what now looks like a line. Filled areas and solids hide what is behind them.
+
+There is one dotted surface at a time: a new one replaces it, and undo brings the old one
+back. The view squares up when you let go within 8 degrees of a front, side, top or back view.
 
 | Finger | Action |
 | --- | --- |
@@ -104,7 +117,7 @@ closing. They are in `/home/root/.local/share/orbiline` on the tablet, and stay 
 the app is updated or uninstalled. Deleted ones move to `deleted` in that folder. They do
 not appear among the tablet's own documents. Undo history is not saved.
 
-On the desktop: left drag is the pen, right drag one finger, middle drag two fingers, the
+On the desktop: left drag is the pen, with Alt the eraser, right drag one finger, middle drag two fingers, the
 wheel zooms, Ctrl+Z and Ctrl+Shift+Z undo and redo, `[` and `]` set the pen pressure, and
 Esc quits. Sketches are in `~/.local/share/orbiline`; `ORBILINE_DIR` changes that.
 
@@ -127,5 +140,5 @@ exactly edge-on in the view it was drawn in.
 1. Desktop prototype (done)
 2. reMarkable 2 port (done, except measuring the screen's own delay)
 3. Finger control of the view, fast drawing while it moves, clean-up afterwards (built)
-4. Save and load (built); eraser, mirror and OBJ export (to do)
+4. Save and load, eraser and mirror (built); OBJ export (to do)
 5. Curved and lofted guides

@@ -8,13 +8,21 @@ constexpr float kMaxStepPx = 3.0f;
 // Depth change per unit of on-screen movement above which two samples are taken to
 // lie on different sheets. 8 corresponds to a surface seen at about 7 degrees.
 constexpr float kMaxDepthSlope = 8.0f;
+// A line drawn from an edge may start this far in front of the face beside it.
+constexpr float kFaceReachPx = 30.0f;
 }  // namespace
+
+void StrokeBuilder::prepare(Brush brush, float size, std::vector<Face> faces) {
+    brush_ = brush;
+    size_ = size;
+    faces_ = std::move(faces);
+}
 
 void StrokeBuilder::begin(const Camera& camera, const ExtrudedGuide* guide, Vec2 pixel,
                           float pressure, float sheetDepth) {
     pieces_.clear();
     sheetDepth_ = sheetDepth;
-    moved_ = false;
+    moved_ = onFace_ = false;
     sheetOnly_ = !guide || !guide->intersect(camera.ray(pixel));
     lastPixel_ = pixel;
     lastPressure_ = pressure;
@@ -39,18 +47,33 @@ void StrokeBuilder::move(const Camera& camera, const ExtrudedGuide* guide, Vec2 
 void StrokeBuilder::sample(const Camera& camera, const ExtrudedGuide* guide, Vec2 pixel,
                            float pressure) {
     Ray ray = camera.ray(pixel);
-    std::optional<Hit> hit;
-    if (!sheetOnly_) hit = guide->intersect(ray);
-    bool onSheet = !hit;
-    if (onSheet) hit = Hit{ray.origin + ray.dir * sheetDepth_, camera.eye(), sheetDepth_};
-
     float moved = length(pixel - lastPixel_) / camera.scale();
-    bool connected = !pieces_.empty() && onSheet == onSheet_ &&
-                     std::abs(hit->distance - lastDistance_) <= kMaxDepthSlope * moved;
-    if (!connected) pieces_.emplace_back();
+    float slope = kMaxDepthSlope * moved, reach = slope + kFaceReachPx / camera.scale();
+
+    std::optional<Hit> hit;
+    On on = On::Guide;
+    if (!sheetOnly_) hit = guide->intersect(ray);
+    if (auto face = hitFaces(faces_, ray);
+        face && face->distance <= (hit ? hit->distance : sheetDepth_ + reach)) {
+        hit = *face;
+        on = On::Face;
+        sheetDepth_ = face->distance;
+        onFace_ = true;
+    }
+    if (!hit) {
+        hit = Hit{ray.origin + ray.dir * sheetDepth_, camera.eye(), sheetDepth_};
+        on = On::Sheet;
+    }
+
+    // Between the sheet and a face the line may step a little; between the guide and the
+    // others it always breaks.
+    bool guideEdge = on != on_ && (on == On::Guide || on_ == On::Guide);
+    float allowed = on == On::Face || on_ == On::Face ? reach : slope;
+    bool connected = !pieces_.empty() && !guideEdge && std::abs(hit->distance - lastDistance_) <= allowed;
+    if (!connected) pieces_.push_back({{}, brush_, size_});
     pieces_.back().points.push_back({hit->position, hit->normal, pressure});
     lastDistance_ = hit->distance;
-    onSheet_ = onSheet;
+    on_ = on;
     lastPixel_ = pixel;
     lastPressure_ = pressure;
 }
