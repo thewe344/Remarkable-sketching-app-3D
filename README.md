@@ -158,6 +158,8 @@ changes that.
 
 ## Layout
 
+`HANDOFF.md` has the state of the project, what was learned, and what is open.
+
 - `core/`: maths, camera, guides, strokes, selection, undo, finger gestures, the file format, and
   `Session`, which holds the interaction. No platform code.
 - `render/`: 1-bit software rasterizer with a dirty rectangle, text, icons, the scene
@@ -166,6 +168,7 @@ changes that.
 - `platform/desktop/`: SDL2 window.
 - `platform/rm2/`: qtfb display, evdev pen, and the AppLoad manifest.
 - `scripts/`: install, uninstall and fetch exports over SSH.
+- `tools/emulate.py`: runs the tablet build on a PC and takes screenshots.
 - `tools/make_font.py`: makes the letters from Inter, whose licence (SIL OFL 1.1) is in
   `third_party/inter`.
 - `tests/`: unit tests.
