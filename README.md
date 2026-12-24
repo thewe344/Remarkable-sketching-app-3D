@@ -58,8 +58,10 @@ The app logs pen latency after each stroke, and frame rate after each turn of th
 The latency runs from the pen event to the update being handed to AppLoad. qtfb does
 not report when the screen has changed, so the rest needs a slow-motion video.
 
-On a reMarkable 2 with 3.27.3.0, the first version took 1.1 ms (median) per pen event, and
-38 ms to draw and copy each frame of a turn.
+On a reMarkable 2 with 3.27.3.0 a pen event takes 1.1 ms (median), and each picture of a
+turning view 2 to 4 ms. AppLoad passed on only 5 to 8 finger positions per second during a
+turn, so Orbiline reads the touchscreen itself, once its positions have been seen to agree
+with the window's.
 
 `ORBILINE_REFRESH_MODE` (0 ultra fast, 1 fast, 2 animate, 3 content, 4 UI) and
 `ORBILINE_FRAME_MS`, the shortest time between frames of a turn, are set in

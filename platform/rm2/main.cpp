@@ -13,6 +13,7 @@
 #include "app/app.h"
 #include "platform/rm2/pen.h"
 #include "platform/rm2/qtfb.h"
+#include "platform/rm2/touch.h"
 
 namespace {
 // Outside the app's own folder, which is replaced when a new version is installed.
@@ -35,6 +36,7 @@ int envInt(const char* name, int fallback, int min, int max) {
 class Timing {
 public:
     void add(int64_t us) { values_.push_back(us); }
+    size_t count() const { return values_.size(); }
     void report(const char* what) {
         if (values_.empty()) return;
         std::sort(values_.begin(), values_.end());
@@ -60,6 +62,7 @@ int main() {
     sigaction(SIGTERM, &action, nullptr);
     sigaction(SIGINT, &action, nullptr);
 
+    std::fprintf(stderr, "orbiline: version " ORBILINE_VERSION "\n");
     Qtfb display;
     if (!display.connect(std::atoi(key))) return 1;
     const int refreshMode =
@@ -70,6 +73,15 @@ int main() {
     const bool rawPen = penDevice.open();
     PenDecoder decoder(penDevice.axes(), Qtfb::kWidth, Qtfb::kHeight);
     PenGate gate;
+
+    TouchDevice touchDevice;
+    bool rawTouch = touchDevice.open();
+    TouchDecoder touchDecoder(touchDevice.axes(), Qtfb::kWidth, Qtfb::kHeight);
+    if (rawTouch) touchDecoder.setSlot(touchDevice.slot());
+    TouchGate touchGate;
+    bool touchChecked = false;
+    size_t windowTouches = 0, deviceTouches = 0;  // positions, while the view moves
+    std::vector<TouchSample> decodedTouches, touches;
 
     const char* directory = std::getenv("ORBILINE_DIR");
     App app(Qtfb::kWidth, Qtfb::kHeight, directory ? directory : kSketches);
@@ -92,8 +104,26 @@ int main() {
                 break;
             }
             for (const input_event& e : events) decoder.feed(e, decoded);
-            for (const PenSample& s : decoded) gate.sample(s, samples);
+            for (const PenSample& s : decoded) {
+                if (s.eraser && s.kind == PenSample::Down) std::fprintf(stderr, "orbiline: eraser touches\n");
+                gate.sample(s, samples);
+            }
             app.setPenNear(decoder.near(), now());
+        }
+        touches.clear();
+        if (rawTouch) {
+            events.clear();
+            decodedTouches.clear();
+            if (!touchDevice.read(events)) {
+                std::fprintf(stderr, "orbiline: lost the touch device; using the window's touch events\n");
+                rawTouch = false;
+            }
+            for (const input_event& e : events) {
+                touchDecoder.feed(e, decodedTouches);
+                if (touchDecoder.lost()) touchDecoder.recover(touchDevice.slot());
+            }
+            deviceTouches += decodedTouches.size();
+            for (const TouchSample& s : decodedTouches) touchGate.sample(s, touches);
         }
         bool closed = false;
         for (Qtfb::Input in = display.poll(); in.event != Qtfb::Event::None; in = display.poll()) {
@@ -102,8 +132,24 @@ int main() {
             switch (in.event) {
                 case Event::Closed: closed = true; break;
                 case Event::TouchDown:
-                case Event::TouchMove: app.touch(in.finger, in.position, now()); break;
-                case Event::TouchRelease: app.release(in.finger, now()); break;
+                    if (rawTouch) {
+                        auto match = touchGate.windowPress(in.position, now(), touches);
+                        if (match == TouchGate::Match::No) {
+                            std::fprintf(stderr, "orbiline: touch positions disagree; using the window's\n");
+                            rawTouch = false;
+                        } else if (match == TouchGate::Match::Yes && !touchChecked) {
+                            std::fprintf(stderr, "orbiline: touch positions agree\n");
+                            touchChecked = true;
+                        }
+                    }
+                    [[fallthrough]];
+                case Event::TouchMove:
+                    ++windowTouches;
+                    if (!rawTouch) app.touch(in.finger, in.position, now());
+                    break;
+                case Event::TouchRelease:
+                    if (!rawTouch) app.release(in.finger, now());
+                    break;
                 case Event::PenPress:
                     if (rawPen) gate.windowPress(now(), samples);
                     else samples.push_back(s);
@@ -122,6 +168,11 @@ int main() {
         }
         if (closed) break;
 
+        for (const TouchSample& s : touches) {
+            if (s.up) app.release(s.finger, s.time);
+            else app.touch(s.finger, s.position, s.time);
+        }
+
         bool strokeEnded = false;
         for (const PenSample& s : samples) {
             if (s.kind == PenSample::Down) {
@@ -138,7 +189,10 @@ int main() {
 
         int64_t start = now();
         bool moving = app.viewMoving(start);
-        if (moving && !wasMoving) moveStart = start;
+        if (moving && !wasMoving) {
+            moveStart = start;
+            windowTouches = deviceTouches = 0;
+        }
         wasMoving = wasMoving || moving;
         app.update(start, [&](const Canvas& canvas, Rect area, int top) {
             failed = failed || !display.show(canvas, area, top);
@@ -158,15 +212,20 @@ int main() {
             wasMoving = false;
             double seconds = (moveEnd - moveStart) / 1e6;
             if (seconds > 0)
-                std::fprintf(stderr, "orbiline: view moved: %d frames in %.2fs, %.1f fps sent\n",
-                             app.framesDrawn(), seconds, app.framesDrawn() / seconds);
+                std::fprintf(stderr,
+                             "orbiline: view moved: %zu new pictures in %.2fs, %.1f per second; "
+                             "finger positions: %zu from the device, %zu from the window\n",
+                             frameWork.count(), seconds, frameWork.count() / seconds, deviceTouches,
+                             windowTouches);
             frameWork.report("moving frame, draw and copy");
         }
 
         int64_t wait = app.wait(now());
         int timeout = wait < 0 ? -1 : static_cast<int>(std::min<int64_t>((wait + 999) / 1000, 60000));
-        pollfd fds[2] = {{display.fd(), POLLIN, 0}, {rawPen ? penDevice.fd() : -1, POLLIN, 0}};
-        poll(fds, 2, timeout);  // a signal also ends it, which the loop condition sees
+        pollfd fds[3] = {{display.fd(), POLLIN, 0},
+                         {rawPen ? penDevice.fd() : -1, POLLIN, 0},
+                         {rawTouch ? touchDevice.fd() : -1, POLLIN, 0}};
+        poll(fds, 3, timeout);  // a signal also ends it, which the loop condition sees
     }
     if (!app.save()) {
         std::fprintf(stderr, "orbiline: could not save the sketch\n");
