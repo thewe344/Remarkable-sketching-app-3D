@@ -4,6 +4,7 @@
 #include <utility>
 
 void Document::push(Edit edit) {
+    ++changes_;
     undo_.push_back(std::move(edit));
     redo_.clear();
 }
@@ -20,6 +21,7 @@ void Document::setGuide(ExtrudedGuide guide) {
 
 bool Document::toggle(Document& doc, std::vector<Edit>& from, std::vector<Edit>& to) {
     if (from.empty()) return false;
+    ++doc.changes_;
     Edit edit = std::move(from.back());
     from.pop_back();
     if (auto* g = std::get_if<GuideEdit>(&edit)) {

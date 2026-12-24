@@ -29,12 +29,14 @@ public:
     PenDecoder(PenAxes axes, int width, int height) : axes_(axes), width_(width), height_(height) {}
 
     void feed(const input_event& event, std::vector<PenSample>& out);
+    // Whether the pen, either end, is close enough to be sensed.
+    bool near() const { return pen_ || eraser_; }
 
 private:
     PenAxes axes_;
     int width_, height_;
     int x_ = 0, y_ = 0, pressure_ = 0;
-    bool eraser_ = false, touching_ = false;
+    bool pen_ = false, eraser_ = false, touching_ = false;
     bool down_ = false;  // as last reported
     bool dropped_ = false;
 };

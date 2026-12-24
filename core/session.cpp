@@ -11,6 +11,21 @@ constexpr float kMinGuidePx = 24.0f;
 constexpr float kGuideTolerancePx = 0.75f;
 }  // namespace
 
+void Session::open(Document document, const Camera& camera) {
+    document_ = std::move(document);
+    camera_ = camera;
+    mode_ = Mode::Draw;
+    guideVisible_ = true;
+    penDown_ = animating_ = false;
+    builder_ = {};
+    guideLine_.clear();
+    ++revision_;
+}
+
+const ExtrudedGuide* Session::activeGuide() const {
+    return guideVisible_ && document_.guide() ? &*document_.guide() : nullptr;
+}
+
 void Session::penDown(Vec2 pixel, float pressure) {
     // A stroke begun mid-turn would land somewhere the user has not seen yet.
     if (penDown_ || animating_) return;
@@ -18,13 +33,13 @@ void Session::penDown(Vec2 pixel, float pressure) {
     if (mode_ == Mode::Guide)
         guideLine_.assign(1, pixel);
     else
-        builder_.begin(camera_, *document_.guide(), pixel, pressure);
+        builder_.begin(camera_, activeGuide(), pixel, pressure);
 }
 
 void Session::penMove(Vec2 pixel, float pressure) {
     if (!penDown_) return;
     if (mode_ == Mode::Draw)
-        builder_.move(camera_, *document_.guide(), pixel, pressure);
+        builder_.move(camera_, activeGuide(), pixel, pressure);
     else if (length(pixel - guideLine_.back()) >= 1.0f)
         guideLine_.push_back(pixel);
 }
@@ -55,11 +70,13 @@ void Session::finishGuide() {
     guide.u = camera_.right();
     guide.v = camera_.up();
     guide.axis = camera_.forward();
+    guide.origin = camera_.target();
     guide.halfDepth = 0.5f * std::max(camera_.width(), camera_.height()) / camera_.scale();
 
     from_ = {camera_.yaw(), camera_.pitch()};
     to_ = viewRevealing(camera_, dominantDirection(guide.profile), kRevealAngle);
     to_.yaw = from_.yaw + std::remainder(to_.yaw - from_.yaw, 2 * kPi);  // the short way round
+    to_.pitch = from_.pitch + std::remainder(to_.pitch - from_.pitch, 2 * kPi);
     animating_ = true;
     animationTime_ = 0;
 
@@ -83,13 +100,21 @@ void Session::orbit(Vec2 delta) {
     if (penDown_) return;
     animating_ = false;
     float k = kOrbitRadiansPerWidth / camera_.width();
-    camera_.setAngles(camera_.yaw() - delta.x * k, camera_.pitch() + delta.y * k);
+    // Upside down, turning about the vertical axis looks reversed.
+    float side = std::cos(camera_.pitch()) < 0 ? -1.0f : 1.0f;
+    camera_.setAngles(camera_.yaw() - side * delta.x * k, camera_.pitch() + delta.y * k);
     ++revision_;
 }
 
-void Session::zoom(float factor) {
+void Session::pan(Vec2 delta) {
     if (penDown_) return;
-    camera_.zoom(factor);
+    camera_.pan(delta);
+    ++revision_;
+}
+
+void Session::zoomAt(float factor, Vec2 pixel) {
+    if (penDown_) return;
+    camera_.zoomAt(factor, pixel);
     ++revision_;
 }
 
@@ -107,24 +132,23 @@ void Session::newGuide() {
 }
 
 void Session::cancelGuide() {
-    if (penDown_ || !document_.guide()) return;
+    if (penDown_) return;
     mode_ = Mode::Draw;
     ++revision_;
 }
 
 void Session::toggleGuideVisible() {
+    if (penDown_) return;
     guideVisible_ = !guideVisible_;
     ++revision_;
 }
 
 void Session::undo() {
     if (penDown_ || !document_.undo()) return;
-    if (!document_.guide()) mode_ = Mode::Guide;
     ++revision_;
 }
 
 void Session::redo() {
     if (penDown_ || !document_.redo()) return;
-    if (document_.guide()) mode_ = Mode::Draw;
     ++revision_;
 }

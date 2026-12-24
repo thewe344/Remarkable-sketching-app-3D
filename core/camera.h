@@ -1,7 +1,8 @@
 #pragma once
 #include "core/math.h"
 
-// Orthographic turntable camera looking at the world origin.
+// Orthographic turntable camera. It turns about its target, the world point at the
+// middle of the screen, without limit in either direction.
 //
 // Orthographic because a line extruded along the view direction is then exactly
 // edge-on in the view it was drawn in, for every point of the line. World +y is
@@ -16,8 +17,13 @@ public:
     float pitch() const { return pitch_; }
     float scale() const { return scale_; }  // pixels per world unit
 
-    void setAngles(float yaw, float pitch);  // radians; pitch is clamped short of the poles
-    void zoom(float factor);
+    Vec3 target() const { return target_; }
+
+    void setAngles(float yaw, float pitch);  // radians
+    void setScale(float scale);              // clamped to a usable range
+    void setTarget(Vec3 target) { target_ = target; }
+    void pan(Vec2 deltaPixels);              // moves the picture by this much
+    void zoomAt(float factor, Vec2 pixel);   // keeps what is under the pixel in place
     void reset();
 
     Vec3 right() const { return right_; }
@@ -27,16 +33,16 @@ public:
 
     // Screen position (x, y) and depth along forward() (z), in world units.
     Vec3 project(Vec3 world) const;
-    // Ray through a pixel. It starts on the plane through the origin that faces
+    // Ray through a pixel. It starts on the plane through the target that faces
     // the camera, so hits in front of that plane have a negative parameter.
     Ray ray(Vec2 pixel) const;
-    // Pixel to view-plane coordinates in world units, y up.
+    // Pixel to view-plane coordinates in world units, relative to the target, y up.
     Vec2 toViewPlane(Vec2 pixel) const;
 
 private:
     int width_, height_;
     float yaw_ = 0, pitch_ = 0, scale_ = 1;
-    Vec3 right_, up_, eye_;
+    Vec3 right_, up_, eye_, target_;
 };
 
 struct ViewAngles {

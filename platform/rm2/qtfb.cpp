@@ -19,9 +19,11 @@ enum MessageType : uint8_t {
     kTerminate = 3,
     kUserInput = 4,
     kSetRefreshMode = 5,
+    kRequestFullRefresh = 6,
 };
 constexpr uint8_t kFormatRm2 = 0;  // 1404x1872 RGB565, rows packed
 constexpr int kUpdatePartial = 1;
+constexpr int kTouchPress = 0x10, kTouchRelease = 0x11, kTouchUpdate = 0x12;
 constexpr int kPenPress = 0x20, kPenRelease = 0x21, kPenUpdate = 0x22;
 
 struct ClientMessage {
@@ -65,28 +67,39 @@ bool sendMessage(int fd, const ClientMessage& m) {
     while (n < 0 && errno == EINTR);
     return n == static_cast<ssize_t>(sizeof m);
 }
-}  // namespace
-
-bool Qtfb::connect(int framebufferKey) {
-    socket_ = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
-    if (socket_ < 0) return fail("socket");
+// Connects and joins the framebuffer. Returns the socket, or -1 after printing why.
+int join(int framebufferKey, ServerMessage& reply) {
+    int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        fail("socket");
+        return -1;
+    }
     sockaddr_un address{};
     address.sun_family = AF_UNIX;
     std::memcpy(address.sun_path, kSocketPath, sizeof kSocketPath);
-    if (::connect(socket_, reinterpret_cast<sockaddr*>(&address), sizeof address) != 0)
-        return fail(kSocketPath);
-
     ClientMessage hello{};
     hello.type = kInitialize;
     hello.init.key = framebufferKey;
     hello.init.format = kFormatRm2;
-    if (!sendMessage(socket_, hello)) return fail("qtfb initialize");
-    ServerMessage reply{};
+    bool ok = connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof address) == 0 &&
+              sendMessage(fd, hello);
     // Input for the window can already be on its way.
-    do {
-        if (recv(socket_, &reply, sizeof reply, 0) != static_cast<ssize_t>(sizeof reply))
-            return fail("qtfb initialize reply");
-    } while (reply.type != kInitialize);
+    do ok = ok && recv(fd, &reply, sizeof reply, 0) == static_cast<ssize_t>(sizeof reply);
+    while (ok && reply.type != kInitialize);
+    if (ok) return fd;
+    fail(kSocketPath);
+    close(fd);
+    return -1;
+}
+}  // namespace
+
+bool Qtfb::connect(int framebufferKey) {
+    ServerMessage reply{};
+    socket_ = join(framebufferKey, reply);
+    if (socket_ < 0) return false;
+    ServerMessage second{};
+    control_ = join(framebufferKey, second);
+    if (control_ < 0) return false;
     if (reply.init.shmSize != size_t{kWidth} * kHeight * 2) {
         std::fprintf(stderr, "orbiline: unexpected framebuffer size %zu\n", reply.init.shmSize);
         return false;
@@ -106,24 +119,25 @@ bool Qtfb::connect(int framebufferKey) {
 
 Qtfb::~Qtfb() {
     if (pixels_) munmap(pixels_, size_);
-    if (socket_ >= 0) {
+    for (int fd : {control_, socket_}) {
+        if (fd < 0) continue;
         ClientMessage bye{};
         bye.type = kTerminate;
-        sendMessage(socket_, bye);
-        close(socket_);
+        sendMessage(fd, bye);
+        close(fd);
     }
 }
 
-bool Qtfb::show(const Canvas& canvas, Rect r) {
+bool Qtfb::show(const Canvas& canvas, Rect r, int top) {
     if (r.empty()) return true;
     for (int y = r.y0; y < r.y1; ++y) {
         const uint8_t* from = canvas.row(y);
-        uint16_t* to = pixels_ + static_cast<size_t>(y) * kWidth;
-        for (int x = r.x0; x < r.x1; ++x) to[x] = from[x] ? 0xFFFF : 0;
+        uint16_t* to = pixels_ + static_cast<size_t>(y + top) * kWidth;
+        for (int x = r.x0; x < r.x1; ++x) to[x] = static_cast<uint16_t>(from[x] * 0x0101);
     }
     ClientMessage m{};
     m.type = kUpdate;
-    m.update = {kUpdatePartial, r.x0, r.y0, r.width(), r.height()};
+    m.update = {kUpdatePartial, r.x0, r.y0 + top, r.width(), r.height()};
     return sendMessage(socket_, m);
 }
 
@@ -131,20 +145,32 @@ bool Qtfb::setRefreshMode(int mode) {
     ClientMessage m{};
     m.type = kSetRefreshMode;
     m.refreshMode = mode;
-    return sendMessage(socket_, m);
+    return sendMessage(control_, m);
+}
+
+bool Qtfb::cleanScreen() {
+    ClientMessage m{};
+    m.type = kRequestFullRefresh;
+    return sendMessage(control_, m);
 }
 
 Qtfb::Input Qtfb::poll() {
     ServerMessage m{};
+    // Input is sent to both connections; discard the copies.
+    while (recv(control_, &m, sizeof m, MSG_DONTWAIT) > 0) {}
     ssize_t n = recv(socket_, &m, sizeof m, MSG_DONTWAIT);
     if (n < 0 && (errno == EAGAIN || errno == EINTR)) return {};
-    if (n <= 0) return {Event::Closed, {}, 0};
-    if (n != static_cast<ssize_t>(sizeof m) || m.type != kUserInput) return {Event::Other, {}, 0};
+    if (n <= 0) return {Event::Closed, {}, 0, 0};
+    if (n != static_cast<ssize_t>(sizeof m) || m.type != kUserInput) return {Event::Other, {}, 0, 0};
     Input in{Event::Other,
              {static_cast<float>(m.input.x), static_cast<float>(m.input.y)},
-             m.input.pressure / 100.0f};
+             m.input.pressure / 100.0f, m.input.device};
     if (m.input.type == kPenPress) in.event = Event::PenPress;
     if (m.input.type == kPenUpdate) in.event = Event::PenMove;
     if (m.input.type == kPenRelease) in.event = Event::PenRelease;
+    // v0.5.3 also reports resting fingers as pressed, again and again.
+    if (m.input.type == kTouchPress) in.event = Event::TouchDown;
+    if (m.input.type == kTouchUpdate) in.event = Event::TouchMove;
+    if (m.input.type == kTouchRelease) in.event = Event::TouchRelease;
     return in;
 }

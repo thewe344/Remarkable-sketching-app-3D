@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 #include "core/math.h"
@@ -11,6 +12,13 @@ struct Rect {
     int height() const { return y1 - y0; }
 };
 
+// Size of Canvas::text(): each character cell is 6x7 dots of `scale` pixels. Capital
+// letters, digits and a little punctuation; anything else is a space.
+inline int textWidth(const char* s, int scale) {
+    return static_cast<int>(std::strlen(s)) * 6 * scale - scale;
+}
+inline int textHeight(int scale) { return 7 * scale; }
+
 // 8-bit grey image that only ever holds black (0) and white (255), and remembers
 // the bounding box of what was drawn. Integer coordinates are pixel centres.
 class Canvas {
@@ -21,11 +29,16 @@ public:
     int height() const { return height_; }
     const uint8_t* row(int y) const { return &pixels_[static_cast<size_t>(y) * width_]; }
 
+    // Whitens what was drawn since the last clear().
     void clear();
-    void erase(Rect r);  // r must lie on the canvas
+    void fill(Rect r, bool black);
+    void copy(const Canvas& from, int x, int y);
+    void text(int x, int y, const char* s, int scale, bool black);
     void square(Vec2 centre, int size);
     // Round-capped line whose radius runs from ra to rb.
     void line(Vec2 a, float ra, Vec2 b, float rb);
+    // One pixel wide, for speed.
+    void thinLine(Vec2 a, Vec2 b);
 
     // Returns the area drawn since the last call.
     Rect takeDirty();
@@ -36,4 +49,5 @@ private:
     int width_, height_;
     std::vector<uint8_t> pixels_;
     Rect dirty_;
+    Rect content_;  // drawn since the last clear()
 };

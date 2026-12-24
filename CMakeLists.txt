@@ -15,33 +15,37 @@ option(ORBILINE_TESTS "Build the unit tests" ON)
 add_compile_options(-Wall -Wextra)
 
 add_library(orbiline_core STATIC
-  core/camera.cpp core/guide.cpp core/stroke.cpp core/document.cpp core/session.cpp)
+  core/camera.cpp core/guide.cpp core/stroke.cpp core/document.cpp core/session.cpp
+  core/file.cpp core/gesture.cpp)
 target_include_directories(orbiline_core PUBLIC ${CMAKE_SOURCE_DIR})
 
-add_library(orbiline_render STATIC render/canvas.cpp render/scene_renderer.cpp render/toolbar.cpp)
+add_library(orbiline_render STATIC render/canvas.cpp render/text.cpp render/scene_renderer.cpp)
 target_link_libraries(orbiline_render PUBLIC orbiline_core)
+
+add_library(orbiline_app STATIC app/app.cpp app/library.cpp)
+target_link_libraries(orbiline_app PUBLIC orbiline_render)
 
 if(ORBILINE_DESKTOP)
   find_package(SDL2 REQUIRED)
   add_executable(orbiline platform/desktop/main.cpp)
   if(TARGET SDL2::SDL2)
-    target_link_libraries(orbiline PRIVATE orbiline_render SDL2::SDL2)
+    target_link_libraries(orbiline PRIVATE orbiline_app SDL2::SDL2)
   else()
     target_include_directories(orbiline PRIVATE ${SDL2_INCLUDE_DIRS})
-    target_link_libraries(orbiline PRIVATE orbiline_render ${SDL2_LIBRARIES})
+    target_link_libraries(orbiline PRIVATE orbiline_app ${SDL2_LIBRARIES})
   endif()
 endif()
 
 if(ORBILINE_RM2)
   add_executable(orbiline-rm2 platform/rm2/main.cpp platform/rm2/qtfb.cpp platform/rm2/pen.cpp)
-  target_link_libraries(orbiline-rm2 PRIVATE orbiline_render rt)
+  target_link_libraries(orbiline-rm2 PRIVATE orbiline_app rt)
   target_link_options(orbiline-rm2 PRIVATE $<$<CONFIG:Release>:-s>)
 endif()
 
 if(ORBILINE_TESTS)
   enable_testing()
   add_executable(orbiline_tests tests/tests.cpp)
-  target_link_libraries(orbiline_tests PRIVATE orbiline_render)
+  target_link_libraries(orbiline_tests PRIVATE orbiline_app)
   add_test(NAME orbiline_tests COMMAND orbiline_tests)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(orbiline_pen_tests tests/pen_tests.cpp platform/rm2/pen.cpp)

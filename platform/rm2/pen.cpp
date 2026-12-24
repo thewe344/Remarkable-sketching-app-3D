@@ -33,13 +33,14 @@ void PenDecoder::feed(const input_event& e, std::vector<PenSample>& out) {
         // Events were lost: end the stroke rather than guess, and wait for a new contact.
         if (e.type == EV_SYN && e.code == SYN_REPORT) {
             dropped_ = false;
-            touching_ = false;
+            touching_ = pen_ = eraser_ = false;
         } else {
             return;
         }
     }
     if (e.type == EV_KEY) {
         if (e.code == BTN_TOUCH) touching_ = e.value;
+        if (e.code == BTN_TOOL_PEN) pen_ = e.value;
         if (e.code == BTN_TOOL_RUBBER) eraser_ = e.value;
         return;
     }

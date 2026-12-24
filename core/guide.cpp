@@ -20,10 +20,11 @@ float distanceToSegment(Vec2 p, Vec2 a, Vec2 b) {
 
 std::optional<Hit> ExtrudedGuide::intersect(const Ray& ray) const {
     // Seen along the axis, the surface is its profile and the ray is a 2D line.
-    Vec2 o{dot(ray.origin, u), dot(ray.origin, v)};
+    Vec3 from = ray.origin - origin;
+    Vec2 o{dot(from, u), dot(from, v)};
     Vec2 d{dot(ray.dir, u), dot(ray.dir, v)};
     if (length(d) < kMinAxisSine) return std::nullopt;
-    float depth0 = dot(ray.origin, axis), depthPerT = dot(ray.dir, axis);
+    float depth0 = dot(from, axis), depthPerT = dot(ray.dir, axis);
 
     bool found = false;
     float bestT = 0;

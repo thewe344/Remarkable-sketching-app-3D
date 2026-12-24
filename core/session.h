@@ -17,13 +17,17 @@ public:
     void penMove(Vec2 pixel, float pressure);
     void penUp();
 
+    // Replaces the sketch and the view.
+    void open(Document document, const Camera& camera);
+
     // View and edit commands are ignored while the pen is down.
     void orbit(Vec2 deltaPixels);
-    void zoom(float factor);
+    void pan(Vec2 deltaPixels);
+    void zoomAt(float factor, Vec2 pixel);
     void resetView();
     void newGuide();     // the next pen line makes a new guide
-    void cancelGuide();  // back to drawing on the current guide, if there is one
-    void toggleGuideVisible();
+    void cancelGuide();  // back to drawing
+    void toggleGuideVisible();  // a hidden guide takes no ink
     void undo();
     void redo();
 
@@ -34,6 +38,7 @@ public:
     const Camera& camera() const { return camera_; }
     const Document& document() const { return document_; }
     bool guideVisible() const { return guideVisible_; }
+    bool penIsDown() const { return penDown_; }
     // Input in progress, not yet in the document.
     const std::vector<Stroke>& liveStrokes() const { return builder_.pieces(); }
     const std::vector<Vec2>& liveGuideLine() const { return guideLine_; }
@@ -44,10 +49,11 @@ public:
 
 private:
     void finishGuide();
+    const ExtrudedGuide* activeGuide() const;
 
     Camera camera_;
     Document document_;
-    Mode mode_ = Mode::Guide;
+    Mode mode_ = Mode::Draw;
     bool guideVisible_ = true;
     bool penDown_ = false;
     StrokeBuilder builder_;

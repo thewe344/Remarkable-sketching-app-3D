@@ -1,10 +1,13 @@
+#include <dirent.h>
+#include <stdlib.h>
+
 #include <algorithm>
+#include <fstream>
+#include <string>
 #include <vector>
 
-#include "core/session.h"
-#include "render/canvas.h"
-#include "render/scene_renderer.h"
-#include "render/toolbar.h"
+#include "app/app.h"
+#include "core/file.h"
 #include "tests/check.h"
 
 namespace {
@@ -14,7 +17,7 @@ bool near(Vec3 a, Vec3 b, float eps = 1e-4f) { return length(a - b) <= eps; }
 constexpr int W = 1404, H = 1872;
 
 ExtrudedGuide makeGuide(std::vector<Vec2> profile, float halfDepth = 1) {
-    return {std::move(profile), {1, 0, 0}, {0, 1, 0}, {0, 0, -1}, halfDepth};
+    return {std::move(profile), {1, 0, 0}, {0, 1, 0}, {0, 0, -1}, halfDepth, {}};
 }
 
 void drag(Session& s, std::vector<Vec2> px, float pressure = 0.5f) {
@@ -43,6 +46,7 @@ void projection() {
     for (float yaw : {-3.0f, -1.0f, 0.0f, 0.6f, 2.5f})
         for (float pitch : {-1.5f, -0.4f, 0.0f, 0.9f, 1.5f}) {
             c.setAngles(yaw, pitch);
+            c.setTarget({0.2f, 0.1f, -0.4f});
             CHECK(near(dot(c.right(), c.up()), 0));
             CHECK(near(cross(c.right(), c.up()), c.eye()));
             // A projected point lies on the ray through its pixel, at its depth.
@@ -52,10 +56,25 @@ void projection() {
             CHECK(near(r.origin + r.dir * s.z, p));
         }
 
-    c.setAngles(0, 5);
-    CHECK(c.pitch() < kPi / 2);
-    c.zoom(1e9f);
-    CHECK(std::isfinite(c.scale()));
+    // The point under the fingers stays there.
+    Vec2 px{300, 1200};
+    Vec3 before = c.ray(px).origin;
+    c.zoomAt(1.7f, px);
+    CHECK(near(c.ray(px).origin, before));
+    c.pan({50, -30});
+    CHECK(near(c.ray(px + Vec2{50, -30}).origin, before));
+    c.zoomAt(1e9f, px);
+    CHECK(std::isfinite(c.scale()) && std::isfinite(c.target().x));
+
+    // Turns all the way round, over the poles as well, without a jump.
+    c.reset();
+    Vec3 up = c.up();
+    for (int i = 0; i < 360; ++i) {
+        c.setAngles(c.yaw(), c.pitch() + radians(1));
+        CHECK(near(c.up(), up, 0.03f));
+        up = c.up();
+    }
+    CHECK(near(up, {0, 1, 0}, 1e-3f));
 }
 
 void rayHits() {
@@ -108,11 +127,13 @@ void guideIsEdgeOnThenRevealed() {
     // From any view and for any line direction, the camera ends 35 degrees off the
     // guide. Seen that way, the angle between view direction and guide is 35.
     for (float yaw : {0.0f, 2.0f})
-        for (float pitch : {-1.4f, -0.5f, 0.0f, 0.7f, 1.4f})
+        for (float pitch : {-1.55f, -0.5f, 0.0f, 0.7f, 1.55f, 2.6f})
             for (int deg = 0; deg < 180; deg += 15) {
                 Session s(W, H);
                 float k = kPi / W;
                 s.orbit({-yaw / k, pitch / k});
+                s.pan({120, -80});
+                s.newGuide();
                 Vec2 c{W / 2.0f, H / 2.0f};
                 Vec2 d = Vec2{std::cos(radians(deg)), std::sin(radians(deg))} * 300;
                 drag(s, {c - d, c, c + d});
@@ -125,9 +146,9 @@ void guideIsEdgeOnThenRevealed() {
                 Vec2 seg = g.profile.back() - g.profile.front();
                 Vec3 n = normalize(g.u * -seg.y + g.v * seg.x);
                 float seen = std::asin(std::abs(dot(n, s.camera().eye())));
-                CHECK(near(seen, radians(35), radians(1.5f)));  // slack: clamp at the poles
+                CHECK(near(seen, radians(35), radians(0.2f)));
                 auto hit = g.intersect(s.camera().ray(c));
-                CHECK(hit && near(hit->position, {0, 0, 0}, 1e-2f));
+                CHECK(hit && near(hit->position, s.camera().target(), 1e-2f));
             }
 }
 
@@ -147,8 +168,8 @@ void strokeSplitting() {
 
     // Wholly on the guide, in one fast move: one piece, on the surface.
     ExtrudedGuide wall = makeGuide({{0, -0.5f}, {0, 0.5f}});
-    b.begin(c, wall, px({0, -0.4f, 0.5f}), 0.0f);
-    b.move(c, wall, px({0, 0.4f, -0.5f}), 1.0f);
+    b.begin(c, &wall, px({0, -0.4f, 0.5f}), 0.0f);
+    b.move(c, &wall, px({0, 0.4f, -0.5f}), 1.0f);
     auto out = b.finish();
     CHECK(out.size() == 1);
     if (out.size() == 1) {
@@ -158,18 +179,36 @@ void strokeSplitting() {
         CHECK(out[0].points.front().pressure == 0 && near(out[0].points.back().pressure, 1));
     }
 
-    // Leaving the guide and coming back: two pieces, nothing across the notch.
+    // Off the guide and back: guide, flat sheet, guide, with no line across.
     ExtrudedGuide notch = makeGuide({{0, -1}, {0, -0.3f}, {5, -0.3f}, {5, 0.3f}, {0, 0.3f}, {0, 1}}, 0.5f);
-    b.begin(c, notch, px({0, -0.9f, 0}), 0.5f);
-    b.move(c, notch, px({0, 0.9f, 0}), 0.5f);
+    Vec3 aside{0, 0, 0.3f};  // where the guide is not on the sheet
+    b.begin(c, &notch, px(Vec3{0, -0.9f, 0} + aside), 0.5f);
+    b.move(c, &notch, px(Vec3{0, 0.9f, 0} + aside), 0.5f);
     out = b.finish();
-    CHECK(out.size() == 2);
+    CHECK(out.size() == 3);
+    if (out.size() == 3) {
+        CHECK(near(out[0].points[0].position, Vec3{0, -0.9f, 0} + aside, 1e-3f));
+        CHECK(near(dot(out[1].points[0].position, c.eye()), 0));
+    }
     for (const auto& s : out) CHECK(isOneSmoothPiece(s));
+
+    // Begun beside the guide, a stroke stays on the flat sheet even across it. The
+    // sheet goes through the target.
+    c.setTarget({0.1f, 0, 0.2f});
+    for (const ExtrudedGuide* g : {static_cast<const ExtrudedGuide*>(&wall),
+                                   static_cast<const ExtrudedGuide*>(nullptr)}) {
+        b.begin(c, g, {60, 900}, 0.5f);
+        b.move(c, g, {1300, 900}, 0.5f);
+        out = b.finish();
+        CHECK(out.size() == 1);
+        for (const auto& p : out[0].points) CHECK(near(dot(p.position - c.target(), c.eye()), 0));
+    }
+    c.setTarget({});
 
     // Crossing from a near sheet to a far one behind it: split at the depth jump.
     ExtrudedGuide steps = makeGuide({{1, 0}, {1, 1}, {-1, 1}, {-1, -1}}, 10);  // the camera is on the +x side
-    b.begin(c, steps, px({1, 0.5f, 0}), 0.5f);
-    b.move(c, steps, px({1, -0.5f, 0}), 0.5f);
+    b.begin(c, &steps, px({1, 0.5f, 0}), 0.5f);
+    b.move(c, &steps, px({1, -0.5f, 0}), 0.5f);
     out = b.finish();
     CHECK(out.size() == 2);
     if (out.size() == 2) {
@@ -178,19 +217,22 @@ void strokeSplitting() {
         for (const auto& s : out) CHECK(isOneSmoothPiece(s));
     }
 
-    // Taps: a dot on the guide, nothing off it.
-    b.begin(c, wall, px({0, 0, 0}), 0.5f);
+    // A tap leaves a dot, on the guide or off it.
+    b.begin(c, &wall, px({0, 0, 0}), 0.5f);
     out = b.finish();
     CHECK(out.size() == 1 && out[0].points.size() == 1);
-    b.begin(c, wall, {0, 0}, 0.5f);
-    CHECK(b.finish().empty());
+    b.begin(c, &wall, {0, 0}, 0.5f);
+    CHECK(b.finish().size() == 1);
 }
 
 void undoRedo() {
     Session s(W, H);
-    CHECK(s.mode() == Session::Mode::Guide);
     s.undo();
     s.redo();
+    drag(s, {{600, 900}, {800, 900}});  // plain ink, and the view stays
+    CHECK(s.document().strokes().size() == 1 && !s.document().guide() && !s.animating());
+    s.undo();
+    s.newGuide();
     drag(s, {{700, 900}, {705, 900}});  // too short for a guide
     CHECK(!s.document().guide());
 
@@ -209,7 +251,6 @@ void undoRedo() {
     s.undo();
     s.undo();
     CHECK(s.document().strokes().empty() && !s.document().guide());
-    CHECK(s.mode() == Session::Mode::Guide);
     s.redo();
     s.redo();
     s.redo();
@@ -300,6 +341,7 @@ void incrementalDrawingMatchesFull() {
         return pixels(canvas) == pixels(fresh);
     };
 
+    s.newGuide();
     s.penDown({702, 600}, 0.5f);
     for (int y = 620; y <= 1200; y += 20) {
         s.penMove({702 + 100 * std::sin(y * 0.01f), float(y)}, 0.5f);
@@ -334,22 +376,247 @@ void incrementalDrawingMatchesFull() {
     CHECK(matchesFull());
     s.orbit({100, 50});
     CHECK(matchesFull());
+    renderer.update(s, canvas, true);
+    CHECK(matchesFull());  // nothing of the draft is left
 }
 
-void toolbar() {
+void gestures() {
     Session s(W, H);
-    auto press = [&](int button) { return Toolbar::press({72.0f + 112 * button, H - 72.0f}, s); };
-    CHECK(!Toolbar::press({72, H - 200.0f}, s));
-    CHECK(!Toolbar::press({126, H - 72.0f}, s));  // between two buttons
-    drag(s, {{702, 600}, {702, 1200}});
+    TouchGesture g(s);
+    int64_t t = 0;
+    auto touch = [&](int id, float x, float y, bool allowed = true) { g.touch(id, {x, y}, t += 10000, allowed); };
+    auto lift = [&](int id) { return g.release(id, t += 10000); };
+
+    // One finger turns; the picture follows it.
+    touch(1, 500, 500);
+    touch(1, 505, 500);
+    CHECK(s.camera().yaw() == 0 && !g.moving(t));  // not yet
+    for (int x = 520; x <= 700; x += 10) touch(1, float(x), 500);
+    CHECK(s.camera().yaw() < 0 && near(s.camera().pitch(), 0) && g.moving(t));
+    CHECK(!g.moving(t + 1000000));  // resting
+    CHECK(!lift(1) && !g.moving(t));
+
+    // Two fingers move without zooming or turning. A repeated press is a resting finger.
+    s.resetView();
+    float scale = s.camera().scale();
+    Vec3 origin{0, 0, 0};
+    touch(1, 400, 500);
+    touch(2, 700, 500);
+    for (int i = 0; i <= 20; ++i) {
+        touch(1, 400 + i * 10.0f, 500);
+        touch(2, 700 + i * 10.0f, 500);
+        touch(2, 700 + i * 10.0f, 500);
+    }
+    CHECK(s.camera().scale() == scale && s.camera().yaw() == 0);
+    CHECK(near(s.camera().project(origin).x, W / 2.0f + 195, 12));
+    lift(2);
+    touch(1, 900, 900);  // the finger left behind does nothing
+    CHECK(s.camera().yaw() == 0);
+    lift(1);
+
+    // Pinching out zooms in, about the middle of the fingers.
+    s.resetView();
+    touch(1, 650, 900);
+    touch(2, 750, 900);
+    for (int i = 0; i <= 20; ++i) {
+        touch(1, 650 - i * 5.0f, 900);
+        touch(2, 750 + i * 5.0f, 900);
+    }
+    CHECK(s.camera().scale() > scale * 2 && s.camera().scale() < scale * 3.2f);
+    CHECK(near(s.camera().project(origin).x, W / 2.0f, 30));
+    lift(1), lift(2);
+
+    // Taps.
+    touch(1, 100, 200);
+    auto tap = lift(1);
+    CHECK(tap && tap->x == 100 && tap->y == 200);
+    drag(s, {{600, 900}, {800, 900}});
+    touch(1, 500, 500);
+    touch(2, 700, 500);
+    CHECK(!lift(1) && !lift(2) && s.document().strokes().empty());
+
+    // Not while the pen is near, not even once it has gone, until the hand lifts.
+    s.resetView();
+    touch(1, 500, 500, false);
+    for (int x = 520; x <= 700; x += 10) touch(1, float(x), 500);
+    CHECK(s.camera().yaw() == 0 && !lift(1));
+
+    // A lost release does not turn the next finger into a second one.
+    touch(1, 500, 500);
+    t += 5000000;
+    for (int x = 500; x <= 700; x += 10) touch(2, float(x), 500);
+    CHECK(s.camera().yaw() < 0);
+}
+
+struct TemporaryDirectory {
+    std::string path = "/tmp/orbiline-test-XXXXXX";
+    TemporaryDirectory() { CHECK(mkdtemp(&path[0])); }
+    ~TemporaryDirectory() { CHECK(system(("rm -r " + path).c_str()) == 0); }
+};
+
+void files() {
+    Session s(W, H);
+    drag(s, {{600, 900}, {800, 950}}, 0.7f);
+    s.pan({40, 60});
+    s.newGuide();
+    drag(s, {{600, 900}, {700, 800}, {800, 900}});
     settle(s);
-    drag(s, {{702, 800}, {702, 900}});
-    CHECK(press(1) && s.document().strokes().empty());
-    CHECK(press(2) && s.document().strokes().size() == 1);
-    CHECK(press(3) && !s.guideVisible());
-    CHECK(press(0) && s.mode() == Session::Mode::Guide);
-    CHECK(press(0) && s.mode() == Session::Mode::Draw);
-    CHECK(press(4) && s.camera().yaw() == 0);
+    s.zoomAt(1.5f, {200, 300});
+    std::string data = encodeSketch(Sketch::from(s.document(), s.camera()));
+    auto loaded = decodeSketch(data);
+    CHECK(loaded.has_value());
+    if (!loaded) return;
+    CHECK(encodeSketch(*loaded) == data);
+    // The same picture comes back.
+    Session copy(W, H);
+    Camera camera = loaded->camera(W, H);
+    copy.open(std::move(loaded->document), camera);
+    Canvas a(W, H), b(W, H);
+    SceneRenderer().update(s, a);
+    SceneRenderer().update(copy, b);
+    CHECK(pixels(a) == pixels(b));
+
+    // Damage is refused: every truncation, and any change of a length or a number.
+    for (size_t n = 0; n < data.size(); n += 1 + n / 50) CHECK(!decodeSketch(data.substr(0, n)));
+    CHECK(!decodeSketch(data + "x"));
+    std::string newer = data;
+    newer[4] = 2;
+    CHECK(!decodeSketch(newer));
+    for (size_t at = 0; at + 4 <= data.size(); at += 4) {
+        std::string bad = data;
+        bad.replace(at, 4, "\xff\xff\xff\xff");  // a huge count, and not a number
+        bool flag = at == 32;                      // guide present
+        CHECK(flag || !decodeSketch(bad));
+    }
+
+    TemporaryDirectory dir;
+    CHECK(saveSketch(dir.path + "/a", *decodeSketch(data)));
+    auto fromDisk = loadSketch(dir.path + "/a");
+    CHECK(fromDisk && encodeSketch(*fromDisk) == data);
+    CHECK(!saveSketch(dir.path + "/missing/a", *decodeSketch(data)));
+    CHECK(!loadSketch(dir.path + "/b"));
+}
+
+// Drives the application as a user would.
+struct User {
+    App app;
+    int64_t now = 1000000;
+    int cleans = 0;
+    std::vector<uint8_t> screen = std::vector<uint8_t>(size_t{W} * H, 77);
+    explicit User(const std::string& dir) : app(W, H, dir) { run(0); }
+
+    void run(int ms) {
+        int64_t end = now + ms * 1000;
+        for (int guard = 0;; ++guard) {
+            CHECK(guard < 2000);  // wait() must not make it spin
+            if (guard >= 2000) return;
+            app.update(now, [&](const Canvas& c, Rect r, int top) {
+                for (int y = r.y0; y < r.y1; ++y)
+                    std::copy(c.row(y) + r.x0, c.row(y) + r.x1, &screen[size_t(y + top) * W + r.x0]);
+            });
+            cleans += app.takeCleanRequest(now);
+            int64_t wait = app.wait(now);
+            if (wait < 0 || now + wait > end) break;
+            now += std::max<int64_t>(wait, 1);
+        }
+        now = end;
+    }
+    void stroke(std::vector<Vec2> px) {
+        app.penDown(px[0], 0.5f, now);
+        for (Vec2 p : px) app.penMove(p, 0.5f);
+        app.penUp(now);
+        run(20);
+    }
+    void press(int button, int of) { stroke({{(button + 0.5f) * W / of, H - 50.0f}}); }
+    void fingerTap(Vec2 p) {
+        app.touch(1, p, now);
+        now += 50000;
+        app.release(1, now);
+        run(20);
+    }
+    size_t strokes() { return app.session().document().strokes().size(); }
+};
+
+void application() {
+    TemporaryDirectory dir;
+    Library library(dir.path);
+    {
+        User u(dir.path);
+        CHECK(std::count(u.screen.begin(), u.screen.end(), 77) == 0);  // all of it is drawn
+        u.press(0, 6);  // an empty sketch is not kept
+        CHECK(library.list().empty());
+        u.press(0, 4);  // new
+
+        u.stroke({{300, 900}, {900, 900}});
+        CHECK(u.strokes() == 1 && !u.app.session().animating());
+        CHECK(library.list().empty());
+        u.run(5000);  // saves by itself
+        CHECK(library.list().size() == 1);
+
+        u.press(1, 6);
+        CHECK(u.strokes() == 0);
+        u.fingerTap({W * 2.5f / 6, H - 50.0f});  // redo, by finger
+        CHECK(u.strokes() == 1);
+
+        // Turning by finger, then the clean-up. Near the pen, a finger does nothing.
+        u.app.setPenNear(true, u.now);
+        u.app.touch(1, {300, 500}, u.now);
+        u.app.touch(1, {600, 500}, u.now);
+        u.app.touch(1, {700, 500}, u.now);
+        u.app.release(1, u.now);
+        u.app.setPenNear(false, u.now);
+        CHECK(u.app.session().camera().yaw() == 0);
+        u.run(1000);
+        for (int x = 300; x <= 700; x += 5) {
+            u.app.touch(1, {float(x), 500}, u.now);
+            u.run(5);
+        }
+        CHECK(u.app.session().camera().yaw() != 0 && u.app.viewMoving(u.now));
+        u.app.release(1, u.now);
+        u.run(100);
+        CHECK(u.cleans == 0);
+        u.run(1000);
+        CHECK(u.cleans == 1);
+
+        u.press(3, 6);
+        u.stroke({{700, 600}, {700, 1200}});
+        CHECK(u.app.session().document().guide() && u.app.session().animating());
+        u.run(1000);
+        CHECK(!u.app.session().animating());
+        u.press(4, 6);
+        CHECK(!u.app.session().guideVisible());
+        u.press(0, 6);  // to the list, which saves
+        u.press(0, 4);  // new
+        u.stroke({{300, 300}, {500, 900}});
+        u.stroke({{300, 400}, {500, 900}});
+        CHECK(u.app.save());  // as on closing
+    }
+    auto entries = library.list();
+    CHECK(entries.size() == 2);
+    {
+        User u(dir.path);  // starts with the list, the latest first
+        u.stroke({{200, 300}});
+        CHECK(u.strokes() == 2 || u.strokes() == 1);
+        size_t first = u.strokes();
+        u.press(0, 6);
+        u.stroke({{700, 300}});
+        CHECK(u.strokes() + first == 3);
+        CHECK(library.list().size() == 2);
+        u.press(0, 6);
+
+        std::string victim = library.list()[0].path;
+        u.press(3, 4);  // delete: takes two taps, and keeps the file aside
+        u.stroke({{200, 300}});
+        CHECK(library.list().size() == 2);
+        u.stroke({{200, 300}});
+        CHECK(library.list().size() == 1 && library.list()[0].path != victim);
+        CHECK(loadSketch(dir.path + "/deleted" + victim.substr(victim.rfind('/'))).has_value());
+        CHECK(library.newPath() == dir.path + "/sketch-0003.orbl");
+        std::ofstream(library.newPath()) << "junk";
+        u.press(3, 4);
+        u.press(0, 4);
+        u.press(0, 6);  // draws the list with an unreadable file in it
+    }
 }
 }  // namespace
 
@@ -362,6 +629,8 @@ int main() {
     undoRedo();
     canvasLines();
     incrementalDrawingMatchesFull();
-    toolbar();
+    gestures();
+    files();
+    application();
     return testResult();
 }

@@ -1,5 +1,6 @@
 #!/bin/sh
-# Removes what deploy.sh installed. XOVI and AppLoad stay.
+# Removes what deploy.sh installed. XOVI, AppLoad and your sketches stay; the sketches are in
+# /home/root/.local/share/orbiline.
 #
 #   scripts/uninstall.sh [user@host]     default host: root@10.11.99.1 (USB)
 set -eu

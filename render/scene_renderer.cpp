@@ -7,6 +7,7 @@ constexpr float kMinStrokeRadius = 0.8f, kMaxStrokeRadius = 4.0f;
 constexpr int kGridCells = 24;     // along the guide's depth
 constexpr int kEdgeDotsPerCell = 4;
 constexpr int kDotSize = 2;
+constexpr float kDraftStepPx = 8;
 
 float radius(float pressure) {
     return kMinStrokeRadius +
@@ -19,17 +20,34 @@ Vec2 toScreen(const Camera& camera, Vec3 p) {
 }
 }  // namespace
 
-bool SceneRenderer::update(const Session& session, Canvas& canvas) {
-    bool full = session.revision() != revision_;
-    if (full) {
+void SceneRenderer::update(const Session& session, Canvas& canvas, bool draft) {
+    if (session.revision() != revision_ || draft != draft_) {
         revision_ = session.revision();
+        draft_ = draft;
         stroke_ = point_ = guidePoint_ = 0;
         canvas.clear();
         if (session.guideVisible() && session.document().guide()) drawGuide(session, canvas);
+        if (draft) drawDraft(session, canvas);
     }
+    if (draft) return;
     drawNewStrokes(session, canvas);
     drawNewGuideLine(session, canvas);
-    return full;
+}
+
+void SceneRenderer::drawDraft(const Session& session, Canvas& canvas) {
+    const Camera& camera = session.camera();
+    for (const Stroke& stroke : session.document().strokes()) {
+        const auto& pts = stroke.points;
+        Vec2 prev = toScreen(camera, pts[0].position);
+        if (pts.size() == 1) canvas.square(prev, kDotSize);
+        for (size_t i = 1; i < pts.size(); ++i) {
+            Vec2 next = toScreen(camera, pts[i].position);
+            if (i + 1 < pts.size() && std::abs(next.x - prev.x) + std::abs(next.y - prev.y) < kDraftStepPx)
+                continue;
+            canvas.thinLine(prev, next);
+            prev = next;
+        }
+    }
 }
 
 void SceneRenderer::drawNewStrokes(const Session& session, Canvas& canvas) {
@@ -85,7 +103,7 @@ void SceneRenderer::drawGuide(const Session& session, Canvas& canvas) {
             Vec2 p = a + d * (len > 0 ? (next - travelled) / len : 0.0f);
             dot(p, -g.halfDepth);
             dot(p, g.halfDepth);
-            if (index % kEdgeDotsPerCell == 0)
+            if (index % kEdgeDotsPerCell == 0 && !draft_)
                 for (int k = 1; k < kGridCells; ++k) dot(p, -g.halfDepth + k * cell);
         }
         travelled += len;

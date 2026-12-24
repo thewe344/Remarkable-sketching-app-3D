@@ -1,11 +1,10 @@
 # Orbiline
 
-A 3D line sketching app for the reMarkable 2. Draw a line, and it is swept away from
-you into a guide surface; draw on that surface, then turn the sketch around.
+A 3D line sketching app for the reMarkable 2. Draw, turn the sketch with a finger, and
+draw on from the new side. Any line can be stretched into a surface to draw on.
 
-**Status:** the desktop prototype is done (milestone 1). The reMarkable 2 port
-(milestone 2) runs against AppLoad's own server code on a PC; it has not been tried or
-measured on a tablet yet.
+**Status:** runs on a reMarkable 2 with OS 3.27.3.0. The finger controls, saving and the
+button bar have been tested on a PC, not yet on a tablet.
 
 ## Desktop: build and run
 
@@ -58,8 +57,9 @@ The app logs pen latency after each stroke, and frame rate after each turn of th
 
 The latency runs from the pen event to the update being handed to AppLoad. qtfb does
 not report when the screen has changed, so the rest needs a slow-motion video.
-"pen down at ...; window says ..." should show nearly equal positions; if not, the pen
-axes are wrong for this device.
+
+On a reMarkable 2 with 3.27.3.0, the first version took 1.1 ms (median) per pen event, and
+38 ms to draw and copy each frame of a turn.
 
 `ORBILINE_REFRESH_MODE` (0 ultra fast, 1 fast, 2 animate, 3 content, 4 UI) and
 `ORBILINE_FRAME_MS`, the shortest time between frames of a turn, are set in
@@ -70,51 +70,56 @@ axes are wrong for this device.
 - It repaints the whole window whatever area an app reports, because
   `FBController::markedUpdate` divides integers. Orbiline sends exact areas, which later
   versions honour.
-- It stops handling a connection for one second after a refresh mode change, so
-  Orbiline sets the mode once, at the start.
+- It stops handling a connection for one second after a refresh mode change, or a
+  full refresh request, so Orbiline sends those over a second connection.
 
 ## Use
 
-1. Draw a line. It becomes a guide, and the view turns 35 degrees to show it.
-2. Draw on the guide. A stroke breaks where the pen leaves the guide or crosses to
-   a part of it at another depth.
-3. Orbit with the right mouse button. Press G to draw another guide.
+The pen draws ink on a flat sheet that faces you. Turn the view and the sheet turns too,
+so new ink lands at the new angle, through the point at the middle of the screen.
 
-| Input | Action |
+**Surface** stretches the next line you draw into a dotted surface, away from you, and
+turns the view 35 degrees to show it. Ink that starts on the dots follows the surface; ink
+that starts beside them is flat. **Hide dots** puts the surface away, and all ink is flat.
+There is one surface at a time: a new one replaces it, and undo brings the old one back.
+
+| Finger | Action |
 | --- | --- |
-| Left drag | Pen |
-| Right drag, Shift + left drag | Orbit |
-| Wheel, `+` / `-` | Zoom |
-| `G` | Draw a new guide; again to keep the current one |
-| `H` | Show or hide the guide |
-| Ctrl+Z | Undo |
-| Ctrl+Shift+Z, Ctrl+Y | Redo |
-| `[` / `]` | Pen pressure (a mouse has none) |
-| `R` | Reset the view |
-| Esc | Quit |
+| One finger | Rotate, without limit |
+| Two fingers | Move |
+| Pinch | Zoom |
+| Two-finger tap | Undo |
+| Five fingers | Full screen refresh (AppLoad) |
 
-The buttons at the bottom left do the same with the pen: new guide, undo, redo, show or
-hide the guide, reset the view.
+Fingers are ignored while the pen is near. Buttons work with pen or finger.
+
+Sketches save themselves a few seconds after a change, when you go to **Sketches**, and on
+closing. They are in `/home/root/.local/share/orbiline` on the tablet, and stay there when
+the app is updated or uninstalled. Deleted ones move to `deleted` in that folder. They do
+not appear among the tablet's own documents. Undo history is not saved.
+
+On the desktop: left drag is the pen, right drag one finger, middle drag two fingers, the
+wheel zooms, Ctrl+Z and Ctrl+Shift+Z undo and redo, `[` and `]` set the pen pressure, and
+Esc quits. Sketches are in `~/.local/share/orbiline`; `ORBILINE_DIR` changes that.
 
 ## Layout
 
-- `core/`: maths, camera, guides, strokes, undo, and `Session`, which holds the
-  interaction. No platform code.
-- `render/`: 1-bit software rasterizer with a dirty rectangle, and the scene drawing.
+- `core/`: maths, camera, guides, strokes, undo, finger gestures, the file format, and
+  `Session`, which holds the interaction. No platform code.
+- `render/`: 1-bit software rasterizer with a dirty rectangle, text, and the scene drawing.
+- `app/`: the button bar, the list of sketches and automatic saving.
 - `platform/desktop/`: SDL2 window.
 - `platform/rm2/`: qtfb display, evdev pen, and the AppLoad manifest.
 - `scripts/`: install and uninstall over SSH.
 - `tests/`: unit tests.
 
 The camera is orthographic: only then is a line swept along the view direction
-exactly edge-on in the view it was drawn in. One guide is active at a time; making a
-new one replaces it, and undo brings the old one back.
+exactly edge-on in the view it was drawn in.
 
 ## Milestones
 
-1. Desktop prototype: camera, extruded guide, ray hits, strokes, undo (done)
-2. reMarkable 2 port through XOVI and AppLoad (qtfb): display and pen, with latency
-   and frame rate measured; deploy and uninstall scripts (built, not yet run on a tablet)
-3. Touch orbit and zoom, with fast and full-quality refresh
-4. Eraser, mirror, save and load, OBJ export
+1. Desktop prototype (done)
+2. reMarkable 2 port (done, except measuring the screen's own delay)
+3. Finger control of the view, fast drawing while it moves, clean-up afterwards (built)
+4. Save and load (built); eraser, mirror and OBJ export (to do)
 5. Curved and lofted guides

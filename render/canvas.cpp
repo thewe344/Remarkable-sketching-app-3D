@@ -7,26 +7,33 @@ Canvas::Canvas(int width, int height)
     : width_(width), height_(height), pixels_(static_cast<size_t>(width) * height, 255),
       dirty_{0, 0, width, height} {}
 
-void Canvas::clear() {
-    std::fill(pixels_.begin(), pixels_.end(), uint8_t{255});
-    dirty_ = {0, 0, width_, height_};
+namespace {
+Rect unite(Rect a, Rect b) {
+    if (a.empty()) return b;
+    if (b.empty()) return a;
+    return {std::min(a.x0, b.x0), std::min(a.y0, b.y0), std::max(a.x1, b.x1), std::max(a.y1, b.y1)};
 }
-
-void Canvas::erase(Rect r) {
-    for (int y = r.y0; y < r.y1; ++y) {
-        uint8_t* p = &pixels_[static_cast<size_t>(y) * width_];
-        std::fill(p + r.x0, p + r.x1, uint8_t{255});
-    }
-    markDirty(r);
-}
+}  // namespace
 
 void Canvas::markDirty(Rect r) {
     if (r.empty()) return;
-    if (dirty_.empty())
-        dirty_ = r;
-    else
-        dirty_ = {std::min(dirty_.x0, r.x0), std::min(dirty_.y0, r.y0), std::max(dirty_.x1, r.x1),
-                  std::max(dirty_.y1, r.y1)};
+    dirty_ = unite(dirty_, r);
+    content_ = unite(content_, r);
+}
+
+void Canvas::clear() {
+    fill(content_, false);
+    content_ = {};
+}
+
+void Canvas::fill(Rect r, bool black) {
+    r = {std::max(r.x0, 0), std::max(r.y0, 0), std::min(r.x1, width_), std::min(r.y1, height_)};
+    if (r.empty()) return;
+    for (int y = r.y0; y < r.y1; ++y) {
+        uint8_t* p = &pixels_[static_cast<size_t>(y) * width_];
+        std::fill(p + r.x0, p + r.x1, black ? uint8_t{0} : uint8_t{255});
+    }
+    markDirty(r);
 }
 
 Rect Canvas::takeDirty() { return std::exchange(dirty_, {}); }
@@ -91,4 +98,41 @@ void Canvas::line(Vec2 a, float ra, Vec2 b, float rb) {
         }
     }
     markDirty(drawn);
+}
+
+void Canvas::thinLine(Vec2 a, Vec2 b) {
+    // Clip to the canvas first; the coordinates can be far outside it.
+    float t0 = 0, t1 = 1;
+    Vec2 d = b - a;
+    auto clip = [&](float start, float delta, float max) {
+        if (delta == 0) return start >= 0 && start <= max;
+        float in = -start / delta, out = (max - start) / delta;
+        if (in > out) std::swap(in, out);
+        t0 = std::max(t0, in);
+        t1 = std::min(t1, out);
+        return t0 <= t1;
+    };
+    if (!clip(a.x, d.x, width_ - 1.0f) || !clip(a.y, d.y, height_ - 1.0f)) return;
+    Vec2 p = a + d * t0, q = a + d * t1;
+    int steps = static_cast<int>(std::ceil(std::max(std::abs(q.x - p.x), std::abs(q.y - p.y))));
+    Vec2 step = (q - p) * (1.0f / std::max(steps, 1));
+    auto column = [&](float x) { return std::clamp(static_cast<int>(x + 0.5f), 0, width_ - 1); };
+    auto row = [&](float y) { return std::clamp(static_cast<int>(y + 0.5f), 0, height_ - 1); };
+    for (int i = 0; i <= steps; ++i) {
+        Vec2 at = p + step * static_cast<float>(i);
+        pixels_[static_cast<size_t>(row(at.y)) * width_ + column(at.x)] = 0;
+    }
+    markDirty({column(std::min(p.x, q.x)), row(std::min(p.y, q.y)),
+               column(std::max(p.x, q.x)) + 1, row(std::max(p.y, q.y)) + 1});
+}
+
+void Canvas::copy(const Canvas& from, int x, int y) {
+    Rect r{std::max(x, 0), std::max(y, 0), std::min(x + from.width(), width_),
+           std::min(y + from.height(), height_)};
+    if (r.empty()) return;
+    for (int row = r.y0; row < r.y1; ++row) {
+        const uint8_t* source = from.row(row - y) + (r.x0 - x);
+        std::copy(source, source + r.width(), &pixels_[static_cast<size_t>(row) * width_ + r.x0]);
+    }
+    markDirty(r);
 }
