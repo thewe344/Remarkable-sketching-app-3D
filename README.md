@@ -43,6 +43,10 @@ Then, with the tablet on USB (or give `root@address`):
     scripts/deploy.sh            # installs
     scripts/uninstall.sh         # removes it again
 
+`prebuilt/` holds a build for installing without the SDK, for example from Termux:
+`ORBILINE_BUILD=prebuilt sh scripts/deploy.sh root@address`. Rebuild it when the code
+changes.
+
 Deploying writes only to `/home/root/xovi/exthome/appload/orbiline`. To close the app,
 swipe down from the top centre with a finger and tap the X.
 
