@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "app/library.h"
+#include "app/view_cube.h"
 #include "core/gesture.h"
 #include "core/session.h"
 #include "render/canvas.h"
@@ -49,7 +50,7 @@ private:
     enum class Action {
         None,
         Brush, Eraser, Fill, Extrude, Surface, Mirror, Depth, Light,   // drawing, first row
-        Sketches, Undo, Redo, Dots, Turn, Reset,                       // second row
+        Sketches, Undo, Redo, Dots, Snap, Reset,                       // second row
         PickBrush, PickSize, PickTone, Done,                           // choices
         New, Previous, Next, Delete                                    // list
     };
@@ -67,6 +68,7 @@ private:
     void drawSample(Rect r, const Button& button);
     const char* hint() const;
     void pressBar(Vec2 p);
+    void pressCube(Vec2 p);
     void pressList(Vec2 p);
     void openList();
     void openSketch(const std::string& path);
@@ -80,6 +82,7 @@ private:
     Canvas scene_, bar_;
     Session session_;
     SceneRenderer renderer_;
+    ViewCube cube_;
     TouchGesture gesture_;
     Screen screen_ = Screen::Drawing;
 

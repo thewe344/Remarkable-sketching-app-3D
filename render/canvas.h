@@ -51,6 +51,10 @@ public:
     void fill(Rect r, bool black);
     void copy(const Canvas& from, int x, int y);
     void text(int x, int y, const char* s, int scale, bool black);
+    // The same letters on a slanted surface: `right` and `down` are one dot's steps.
+    void slantedText(Vec2 topLeft, Vec2 right, Vec2 down, const char* s);
+    // Drawn since takeDirty().
+    Rect dirty() const { return dirty_; }
     void square(Vec2 centre, int size);
     // Round-capped line whose radius runs from ra to rb.
     void line(Vec2 a, float ra, Vec2 b, float rb, const Ink& ink = {});

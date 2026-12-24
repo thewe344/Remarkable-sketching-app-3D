@@ -21,6 +21,11 @@ std::optional<float> inkDepth(const Camera& camera, const std::vector<Stroke>& s
                               const std::vector<Face>& faces, Vec2 pixel,
                               std::optional<float> preferred = std::nullopt);
 
+// The same, with the place of that ink on the screen: x, y, depth.
+std::optional<Vec3> inkPoint(const Camera& camera, const std::vector<Stroke>& strokes,
+                             const std::vector<Face>& faces, Vec2 pixel,
+                             std::optional<float> preferred = std::nullopt);
+
 // The stroke that a tap here means: the nearest within reach, or else the front one of the
 // closed strokes that go round the pixel.
 std::optional<size_t> pickStroke(const Camera& camera, const std::vector<Stroke>& strokes,
@@ -30,5 +35,8 @@ struct Enclosing {
     size_t stroke;
     float area;
 };
+// The front one of the closed strokes around the pixel, as a face to draw on.
+std::optional<Face> enclosingFace(const Camera& camera, const std::vector<Stroke>& strokes,
+                                  const std::vector<Face>& faces, Vec2 pixel);
 std::optional<Enclosing> enclosingStroke(const Camera& camera, const std::vector<Stroke>& strokes,
                                          const std::vector<Face>& faces, Vec2 pixel);

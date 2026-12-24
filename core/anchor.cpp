@@ -27,11 +27,11 @@ public:
         if (isHidden(camera_, faces_, camera_.ray({p.x, p.y}).origin + camera_.forward() * p.z)) return;
         if (better) {
             cost_ = cost;
-            depth_ = p.z;
+            place_ = p;
         }
         distance_ = std::min(distance_, distance);
     }
-    std::optional<float> depth() const { return depth_; }
+    std::optional<Vec3> place() const { return place_; }
 
 private:
     const Camera& camera_;
@@ -40,7 +40,7 @@ private:
     std::optional<float> preferred_;
     float tie_;
     float distance_ = 1e9f, cost_ = 1e9f;
-    std::optional<float> depth_;
+    std::optional<Vec3> place_;
 };
 
 bool closedStroke(const Stroke& stroke) {
@@ -87,7 +87,7 @@ bool isHidden(const Camera& camera, const std::vector<Face>& faces, Vec3 point) 
     return front && front->distance < p.z - kOnFacePx / camera.scale();
 }
 
-std::optional<float> inkDepth(const Camera& camera, const std::vector<Stroke>& strokes,
+std::optional<Vec3> inkPoint(const Camera& camera, const std::vector<Stroke>& strokes,
                               const std::vector<Face>& faces, Vec2 pixel,
                               std::optional<float> preferred) {
     Best ends(camera, faces, pixel, preferred, kEndTiePx), ink(camera, faces, pixel, preferred, kInkTiePx);
@@ -142,7 +142,31 @@ std::optional<float> inkDepth(const Camera& camera, const std::vector<Stroke>& s
         ends.offer(leastPoint);
         ends.offer(mostPoint);
     }
-    return ends.depth() ? ends.depth() : ink.depth();
+    return ends.place() ? ends.place() : ink.place();
+}
+
+std::optional<float> inkDepth(const Camera& camera, const std::vector<Stroke>& strokes,
+                              const std::vector<Face>& faces, Vec2 pixel, std::optional<float> preferred) {
+    auto place = inkPoint(camera, strokes, faces, pixel, preferred);
+    if (!place) return std::nullopt;
+    return place->z;
+}
+
+std::optional<Face> enclosingFace(const Camera& camera, const std::vector<Stroke>& strokes,
+                                  const std::vector<Face>& faces, Vec2 pixel) {
+    std::optional<size_t> best;
+    float front = 0;
+    for (size_t n = 0; n < strokes.size(); ++n) {
+        auto found = around(camera, strokes[n], faces, pixel);
+        if (found && (!best || found->depth < front)) best = n, front = found->depth;
+    }
+    if (!best) return std::nullopt;
+    std::vector<Vec3> line;
+    for (const StrokePoint& p : strokes[*best].points) line.push_back(p.position);
+    auto outline = makeOutline(line, true);
+    if (!outline) return std::nullopt;
+    Vec3 normal = outlineNormal(*outline);
+    return Face{std::move(*outline), normal, 0};
 }
 
 std::optional<size_t> pickStroke(const Camera& camera, const std::vector<Stroke>& strokes,

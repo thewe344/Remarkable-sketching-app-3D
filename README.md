@@ -75,11 +75,25 @@ On a reMarkable 2 with 3.27.3.0, the first version took 1.1 ms (median) per pen 
 
 ## Use
 
-The pen draws ink on a flat sheet that faces you. Turn the view and the sheet turns too,
-so new ink lands at the new angle. A line that starts or ends on ink joins it there in
-depth as well; a line that touches nothing goes through the middle of the screen. Ink
-drawn over a solid or a filled area lies on it. The other end of the pen, or its side
-button, always erases.
+With **Snap** on, build things out of straight lines and rectangles, roughly drawn:
+
+- Lines and figures become exact, and their corners go to corners and lines that are there.
+  A small square marks a corner that the pen has come near.
+- Sides that run along one of the three axes on the screen do so in space, also in an
+  oblique view.
+- A figure drawn inside a closed line, like a window in a wall, lies in the same plane.
+- Seen from the side, near and far corners coincide; the near ones are taken.
+
+For a room: draw a wall, press an arrow beside the cube, draw the next wall against the
+edge of the first, and so on. Curves and scribbles are left as they are.
+
+The cube in the corner shows the direction of view. Its arrows turn a quarter to the left,
+right, up or down. A tap on a face, an edge or a corner of it looks from there.
+
+Without anything to snap to, ink goes on a flat sheet that faces you. A line that starts or
+ends on ink joins it in depth; one that touches nothing goes through the middle of the
+view. Ink drawn over a solid or a filled area lies on it. The other end of the pen, or its
+side button, always erases.
 
 | Button | What it does |
 | --- | --- |
@@ -91,12 +105,12 @@ button, always erases.
 | Mirror | New ink and shapes also appear on the other side of the dotted plane |
 | Depth | Lines get thinner with distance |
 | Light | Shades surfaces by the direction they face |
-| Turn 90 | Turns to the next side |
+| Snap | Straight lines, exact figures and joined corners, as above |
 
-Hold the pen still for a moment at the end of a line to make it exact: a straight line,
-circle, ellipse, rectangle or other straight-sided shape.
+Without Snap, hold the pen still for a moment at the end of a line to make it exact: a
+straight line, circle, ellipse, rectangle or other straight-sided shape.
 
-To make a cylinder: draw a circle, press **Turn 90**, press **Pull**, and drag sideways from
+To make a cylinder: draw a circle, press the cube's right arrow, press **Pull**, and drag sideways from
 what now looks like a line. Filled areas and solids hide what is behind them.
 
 There is one dotted surface at a time: a new one replaces it, and undo brings the old one

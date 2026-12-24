@@ -9,6 +9,7 @@
 namespace {
 constexpr int kHintHeight = 44, kButtonHeight = 84, kBarHeight = kHintHeight + 2 * kButtonHeight;
 constexpr int kTextScale = 3;
+constexpr int kCubeSize = 250, kCubeMargin = 6;
 constexpr int kColumns = 3, kRows = 3, kPerPage = kColumns * kRows;
 constexpr int kListTop = 130, kCellMargin = 14, kCaptionHeight = 70;
 // AppLoad opens its title bar when a finger swipes down from here.
@@ -33,7 +34,10 @@ void frame(Canvas& canvas, Rect r, int thickness) {
 
 App::App(int width, int height, const std::string& directory)
     : library_(directory), scene_(width, height - kBarHeight), bar_(width, kBarHeight),
-      session_(width, height - kBarHeight), gesture_(session_) {
+      session_(width, height - kBarHeight),
+      cube_({width - kCubeSize - kCubeMargin, height - kBarHeight - kCubeSize - kCubeMargin, width - kCubeMargin,
+             height - kBarHeight - kCubeMargin}),
+      gesture_(session_) {
     savedRevision_ = session_.revision();
     if (!library_.list().empty()) openList();
 }
@@ -47,6 +51,8 @@ void App::penDown(Vec2 p, float pressure, int64_t now, bool eraser) {
         pressBar(p);
     } else if (screen_ == Screen::List) {
         pressList(p);
+    } else if (cube_.contains(p)) {
+        pressCube(p);
     } else {
         penDrawing_ = true;
         choice_ = Choice::None;
@@ -88,6 +94,13 @@ void App::release(int id, int64_t now) {
     if (!tap) return;
     if (onBar(*tap)) pressBar(*tap);
     else if (screen_ == Screen::List) pressList(*tap);
+    else if (cube_.contains(*tap)) pressCube(*tap);
+}
+
+void App::pressCube(Vec2 p) {
+    ViewCube::Press press = cube_.press(session_.camera(), p);
+    if (press.eye) session_.lookFrom(*press.eye);
+    else session_.turn(press.x, press.y);
 }
 
 // Buttons
@@ -128,7 +141,7 @@ std::vector<std::vector<App::Button>> App::buttons() const {
             {{Action::Sketches, "SKETCHES"},
              {Action::Undo, "UNDO"},
              {Action::Redo, "REDO"},
-             {Action::Turn, "TURN 90"},
+             {Action::Snap, "SNAP", session_.snap()},
              {Action::Reset, "RESET VIEW"},
              {Action::Dots, !guide ? "" : session_.guideVisible() ? "HIDE DOTS" : "SHOW DOTS"}}};
 }
@@ -152,6 +165,7 @@ const char* App::hint() const {
     }
     if (session_.document().guide() && session_.guideVisible())
         return "ON THE DOTS, INK FOLLOWS THE SURFACE. BESIDE THEM, IT IS FLAT.";
+    if (session_.snap()) return "SNAP: LINES GO STRAIGHT AND JOIN CORNERS. TURN WITH THE CUBE.";
     return "HOLD THE PEN STILL AT THE END OF A LINE TO MAKE IT EXACT.";
 }
 
@@ -198,7 +212,7 @@ void App::pressBar(Vec2 p) {
         case Action::Undo: session_.undo(); break;
         case Action::Redo: session_.redo(); break;
         case Action::Dots: session_.toggleGuideVisible(); break;
-        case Action::Turn: session_.turnQuarter(); break;
+        case Action::Snap: session_.toggleSnap(); break;
         case Action::Reset: session_.resetView(); break;
         case Action::PickBrush: session_.setBrush(static_cast<::Brush>(button.value)); break;
         case Action::PickSize: session_.setBrushSize(button.value); break;
@@ -412,6 +426,9 @@ void App::update(int64_t now, const Show& show) {
             lastTick_ = -1;
         }
         renderer_.update(session_, scene_, moving);
+        // The cube lies on top of the drawing.
+        Rect d = scene_.dirty(), c = cube_.area();
+        if (d.x0 < c.x1 && c.x0 < d.x1 && d.y0 < c.y1 && c.y0 < d.y1) cube_.draw(session_.camera(), scene_);
         if (moving) {
             lastFrame_ = now;
             ++frames_;

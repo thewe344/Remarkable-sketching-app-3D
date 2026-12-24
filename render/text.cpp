@@ -66,3 +66,19 @@ void Canvas::text(int x, int y, const char* s, int scale, bool black) {
                 }
     }
 }
+
+void Canvas::slantedText(Vec2 at, Vec2 right, Vec2 down, const char* s) {
+    // Dots overlap a little, so that letters stay whole when squeezed.
+    float radius = 0.6f * std::min(length(right), length(down));
+    for (; *s; ++s, at = at + right * 6) {
+        auto glyph = std::find_if(std::begin(kGlyphs), std::end(kGlyphs),
+                                  [&](const Glyph& g) { return g.character == *s; });
+        if (glyph == std::end(kGlyphs)) continue;
+        for (int row = 0; row < 7; ++row)
+            for (int column = 0; column < 5; ++column)
+                if (glyph->rows[row] >> (4 - column) & 1) {
+                    Vec2 left = at + right * (column + 0.1f) + down * (row + 0.5f);
+                    line(left, radius, left + right * 0.8f, radius);
+                }
+    }
+}

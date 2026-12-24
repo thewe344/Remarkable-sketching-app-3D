@@ -35,7 +35,12 @@ public:
     void resetView();
     // Squares up a view that is within a few degrees of a front, side, top or back view.
     void snapView();
-    void turnQuarter();  // to the next of front, right, back and left
+    // To the side of the sketch that lies in this direction on the screen (x right, y up).
+    // Always ends upright, looking along an axis.
+    void turn(int x, int y);
+    // Looks at the sketch from a direction, and brings all of it onto the screen if it
+    // would not be.
+    void lookFrom(Vec3 eye);
     void newGuide();     // the next pen line makes a new guide
     void cancelGuide();  // back to drawing
     void setMode(Mode mode);
@@ -45,6 +50,7 @@ public:
     void toggleMirror();      // new ink and shapes appear on both sides of x = 0
     void toggleDepthCue();    // ink fades with distance
     void toggleLight();       // shapes are shaded by a light
+    void toggleSnap();        // straight ink is made exact and attaches to other ink
     void toggleGuideVisible();  // a hidden guide takes no ink
     void undo();
     void redo();
@@ -59,6 +65,7 @@ public:
     bool mirror() const { return mirror_; }
     bool depthCue() const { return depthCue_; }
     bool light() const { return light_; }
+    bool snap() const { return snap_; }
     // Why the last pen action did nothing, or empty.
     const char* note() const { return note_; }
     const Camera& camera() const { return camera_; }
@@ -69,6 +76,8 @@ public:
     const std::vector<Stroke>& liveStrokes() const { return builder_.pieces(); }
     const std::vector<Vec2>& liveGuideLine() const { return guideLine_; }
     const std::vector<Vec2>& eraserPath() const { return eraserPath_; }
+    // Corners that the line in progress has come near.
+    const std::vector<Vec3>& snapMarks() const { return marks_; }
     const std::optional<Shape>& livePull() const { return pull_; }
 
     // Depths of the nearest and farthest thing in the sketch, as of the last revision.
@@ -82,6 +91,10 @@ public:
 private:
     void finishGuide();
     void joinInk();
+    bool snapInk();
+    void markSnap(Vec2 pixel);
+    void updateSnapPoints();
+    void animateTo(ViewAngles to, Vec3 target, float scale);
     void startLine(const std::vector<Vec2>& path);
     void changed();  // the picture must be drawn anew
     void fill();
@@ -96,7 +109,7 @@ private:
     Mode action_ = Mode::Draw;  // of the pen line in progress
     Brush brush_ = Brush::Pen;
     int brushSize_ = 1, tone_ = 0;
-    bool mirror_ = false, depthCue_ = true, light_ = true;
+    bool mirror_ = false, depthCue_ = true, light_ = true, snap_ = true;
     const char* note_ = "";
     float near_ = 0, far_ = 0;
     bool guideVisible_ = true;
@@ -110,6 +123,9 @@ private:
     float pressure_ = 0;
     bool corrected_ = false;
     std::vector<Face> faces_;  // while the pen is down
+    std::optional<Face> wall_;  // the closed line that the pen started inside
+    std::vector<Vec3> snapPoints_, marks_;
+    uint64_t snapPointsOf_ = ~uint64_t{0};  // the document's change count they are for
     std::optional<Shape> pull_;
     Stroke pullInk_;     // looks of the ink it was pulled from
     Vec3 pullDirection_;
@@ -117,6 +133,8 @@ private:
     bool animating_ = false;
     float animationTime_ = 0;
     ViewAngles from_, to_;
+    Vec3 fromTarget_, toTarget_;
+    float fromScale_ = 1, toScale_ = 1;
 
     uint64_t revision_ = 1;
 };

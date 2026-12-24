@@ -12,6 +12,10 @@ constexpr float kClosedGap = 0.2f;       // of the shape's size
 constexpr float kEllipseError = 0.055f;  // root mean square, relative
 constexpr float kRoundRatio = 0.85f;
 constexpr float kSideTolerance = 0.07f;
+// For unasked corrections:
+constexpr float kMinSure = 60, kMinSureClosed = 90;
+constexpr float kSureBow = 0.045f, kSureSide = 0.05f, kSureOpenSide = 0.03f;
+constexpr float kSureTurnCosine = 0.65f;  // about 50 degrees
 constexpr float kAxisSnap = radians(7.0f);
 constexpr float kSquareness = radians(16.0f);
 
@@ -78,7 +82,7 @@ std::optional<std::vector<Vec2>> ellipse(const std::vector<Vec2>& p) {
     return out;
 }
 
-std::optional<std::vector<Vec2>> straightSided(const std::vector<Vec2>& p, float size) {
+std::optional<std::vector<Vec2>> straightSided(const std::vector<Vec2>& p, float size, bool sure) {
     size_t far = 0;
     for (size_t i = 0; i < p.size(); ++i)
         if (length(p[i] - p[0]) > length(p[far] - p[0])) far = i;
@@ -88,11 +92,12 @@ std::optional<std::vector<Vec2>> straightSided(const std::vector<Vec2>& p, float
     size_t half = 0;
     for (size_t i = 0; i < turned.size(); ++i)
         if (length(turned[i] - turned[0]) > length(turned[half] - turned[0])) half = i;
-    auto corners = simplifyPolyline({turned.begin(), turned.begin() + half + 1}, kSideTolerance * size);
-    auto rest = simplifyPolyline({turned.begin() + half, turned.end()}, kSideTolerance * size);
+    float tolerance = (sure ? kSureSide : kSideTolerance) * size;
+    auto corners = simplifyPolyline({turned.begin(), turned.begin() + half + 1}, tolerance);
+    auto rest = simplifyPolyline({turned.begin() + half, turned.end()}, tolerance);
     corners.insert(corners.end(), rest.begin() + 1, rest.end() - 1);
     size_t n = corners.size();
-    if (n < 3 || n > 8) return std::nullopt;
+    if (n < 3 || n > (sure ? 6u : 8u)) return std::nullopt;
 
     bool square = n == 4;
     float longest = 0, angle = 0;
@@ -101,7 +106,7 @@ std::optional<std::vector<Vec2>> straightSided(const std::vector<Vec2>& p, float
         square = square && std::abs(dot(in, out)) < std::sin(kSquareness) * length(in) * length(out);
         if (length(out) > longest) longest = length(out), angle = std::atan2(out.y, out.x);
     }
-    if (square) {
+    if (square && !sure) {
         Vec2 u = direction(snapped(angle)), v{-u.y, u.x}, c;
         for (Vec2 q : corners) c = c + q * 0.25f;
         float a = 0, b = 0;
@@ -111,9 +116,8 @@ std::optional<std::vector<Vec2>> straightSided(const std::vector<Vec2>& p, float
     corners.push_back(corners.front());
     return corners;
 }
-}  // namespace
 
-std::optional<std::vector<Vec2>> correctLine(const std::vector<Vec2>& drawn) {
+std::optional<Figure> correct(const std::vector<Vec2>& drawn, bool sure) {
     if (drawn.size() < 2) return std::nullopt;
     float total = 0;
     Vec2 low = drawn[0], high = drawn[0];
@@ -122,18 +126,31 @@ std::optional<std::vector<Vec2>> correctLine(const std::vector<Vec2>& drawn) {
         low = {std::min(low.x, drawn[i].x), std::min(low.y, drawn[i].y)};
         high = {std::max(high.x, drawn[i].x), std::max(high.y, drawn[i].y)};
     }
-    if (total < kMinLength) return std::nullopt;
+    if (total < (sure ? kMinSure : kMinLength)) return std::nullopt;
     float size = length(high - low);
     Vec2 a = drawn.front(), b = drawn.back(), d = b - a;
     float across = length(d);
     if (across > kClosedGap * size) {
         float bow = 0;
         for (Vec2 p : drawn) bow = std::max(bow, std::abs(cross(p - a, d)) / across);
-        if (bow > kLineBow * across || total > 1.2f * across) return std::nullopt;
         // Keep the ends where they are, since they may join other ink.
-        return std::vector<Vec2>{a, b};
+        if (bow <= (sure ? kSureBow : kLineBow) * across && total <= 1.2f * across) return Figure{{a, b}};
+        if (!sure) return std::nullopt;
+        auto corners = simplifyPolyline(drawn, kSureOpenSide * size);
+        if (corners.size() < 3 || corners.size() > 4) return std::nullopt;
+        for (size_t i = 1; i + 1 < corners.size(); ++i) {
+            Vec2 in = corners[i] - corners[i - 1], out = corners[i + 1] - corners[i];
+            if (dot(in, out) > kSureTurnCosine * length(in) * length(out)) return std::nullopt;
+        }
+        return Figure{std::move(corners)};
     }
+    if (sure && size < kMinSureClosed) return std::nullopt;
     std::vector<Vec2> p = even(drawn, std::max(total / 200, 0.5f));
-    if (auto round = ellipse(p)) return round;
-    return straightSided(p, size);
+    if (auto round = ellipse(p)) return Figure{std::move(*round), true};
+    if (auto sides = straightSided(p, size, sure)) return Figure{std::move(*sides)};
+    return std::nullopt;
 }
+}  // namespace
+
+std::optional<Figure> correctLine(const std::vector<Vec2>& drawn) { return correct(drawn, false); }
+std::optional<Figure> recogniseLine(const std::vector<Vec2>& drawn) { return correct(drawn, true); }

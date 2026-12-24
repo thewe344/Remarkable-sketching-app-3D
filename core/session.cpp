@@ -6,6 +6,7 @@
 #include "core/anchor.h"
 #include "core/correct.h"
 #include "core/eraser.h"
+#include "core/snap.h"
 
 namespace {
 constexpr float kRevealAngle = radians(35.0f);
@@ -23,6 +24,8 @@ constexpr float kTapPx = 8.0f;
 // A line can be pulled out only where its direction shows at least this much.
 constexpr float kMinPullSlope = 0.17f;
 constexpr float kMinPullPx = 10.0f;
+constexpr float kPullSnapPx = 18.0f;
+constexpr float kPointGapPx = 6.0f;  // between the points of straight ink
 
 float pathLength(const std::vector<Vec2>& path) {
     float total = 0;
@@ -41,6 +44,8 @@ std::vector<Vec3> positions(const Stroke& stroke) {
 
 void Session::open(Document document, const Camera& camera) {
     document_ = std::move(document);
+    snapPointsOf_ = ~uint64_t{0};
+    marks_.clear();
     camera_ = camera;
     mode_ = Mode::Draw;
     guideVisible_ = true;
@@ -87,6 +92,16 @@ void Session::penDown(Vec2 pixel, float pressure, bool eraser) {
     faces_ = facesOf(document_.shapes());
     startDepth_ = inkDepth(camera_, document_.strokes(), faces_, pixel);
     auto face = hitFaces(faces_, camera_.ray(pixel));
+    wall_.reset();
+    marks_.clear();
+    if (snap_ && action_ != Mode::Erase) {
+        updateSnapPoints();
+        markSnap(pixel);
+        // Inside a closed line, ink goes on it, as if it were filled.
+        if (action_ == Mode::Draw && !startDepth_ && !activeGuide())
+            wall_ = enclosingFace(camera_, document_.strokes(), faces_, pixel);
+        if (wall_) face = hitFaces({*wall_}, camera_.ray(pixel));
+    }
     sheetDepth_ = startDepth_ ? *startDepth_ : face ? face->distance : 0;
     switch (action_) {
         case Mode::Guide: guideLine_.assign(1, pixel); break;
@@ -100,8 +115,10 @@ void Session::penDown(Vec2 pixel, float pressure, bool eraser) {
 // Begins the ink of the current action along a path.
 void Session::startLine(const std::vector<Vec2>& path) {
     bool filling = action_ == Mode::Fill;
+    std::vector<Face> surfaces = faces_;
+    if (wall_) surfaces.push_back(*wall_);
     builder_.prepare(filling ? Brush::Fineliner : brush_,
-                     (filling ? 1.0f : kBrushSizes[brushSize_]) / camera_.scale(), faces_);
+                     (filling ? 1.0f : kBrushSizes[brushSize_]) / camera_.scale(), std::move(surfaces));
     builder_.begin(camera_, activeGuide(), path[0], pressure_, sheetDepth_);
     for (size_t i = 1; i < path.size(); ++i) builder_.move(camera_, activeGuide(), path[i], pressure_);
 }
@@ -114,7 +131,7 @@ void Session::penMove(Vec2 pixel, float pressure) {
     }
     penLast_ = pixel;
     switch (action_) {
-        case Mode::Draw:
+        case Mode::Draw: markSnap(pixel); [[fallthrough]];
         case Mode::Fill: builder_.move(camera_, activeGuide(), pixel, pressure); break;
         case Mode::Guide: guideLine_ = penPath_; break;
         case Mode::Erase: eraserPath_ = penPath_; break;
@@ -122,7 +139,17 @@ void Session::penMove(Vec2 pixel, float pressure) {
             if (!pull_) break;
             Vec2 along{dot(pullDirection_, camera_.right()) * camera_.scale(),
                        -dot(pullDirection_, camera_.up()) * camera_.scale()};
-            pull_->extrusion = pullDirection_ * (dot(pixel - penStart_, along) / dot(along, along));
+            float far = dot(pixel - penStart_, along) / dot(along, along);
+            if (snap_) {
+                // As far as something that is there already.
+                float reach = kPullSnapPx / length(along), best = reach, wanted = far;
+                for (Vec3 p : snapPoints_) {
+                    float there = dot(p - pull_->outline[0], pullDirection_);
+                    if (std::abs(there) > reach && std::abs(there - wanted) < best)
+                        best = std::abs(there - wanted), far = there;
+                }
+            }
+            pull_->extrusion = pullDirection_ * far;
             changed();
             break;
         }
@@ -148,6 +175,11 @@ void Session::penUp() {
             break;
         }
         case Mode::Draw: {
+            if (!marks_.empty()) {
+                marks_.clear();
+                changed();
+            }
+            if (snap_ && snapInk()) break;
             if (builder_.isFlat()) joinInk();
             size_t pieces = builder_.pieces().size();
             std::vector<Stroke> strokes = builder_.finish();
@@ -165,7 +197,7 @@ bool Session::correct() {
     auto exact = correctLine(penPath_);
     if (!exact) return false;
     corrected_ = true;
-    penPath_ = std::move(*exact);
+    penPath_ = std::move(exact->points);
     penStart_ = penPath_.front();
     penLast_ = penPath_.back();
     if (action_ == Mode::Guide) guideLine_ = penPath_;
@@ -299,6 +331,91 @@ void Session::finishPull() {
     addWithMirror(std::move(edges), {std::move(shape)});
 }
 
+void Session::updateSnapPoints() {
+    if (snapPointsOf_ == document_.changes()) return;
+    snapPointsOf_ = document_.changes();
+    snapPoints_.clear();
+    for (const Stroke& s : document_.strokes())
+        for (Vec3 p : snapPoints(s)) snapPoints_.push_back(p);
+}
+
+void Session::markSnap(Vec2 pixel) {
+    if (!snap_) return;
+    for (Vec3 p : snapPoints_) {
+        Vec3 at = camera_.project(p);
+        if (length(Vec2{at.x, at.y} - pixel) > kSnapReachPx / 2 || isHidden(camera_, faces_, p)) continue;
+        bool known = std::any_of(marks_.begin(), marks_.end(), [&](Vec3 m) {
+            Vec3 q = camera_.project(m);
+            return length(Vec2{q.x - at.x, q.y - at.y}) < 4;
+        });
+        if (!known) marks_.push_back(p);
+    }
+}
+
+// Replaces a line that is meant to be straight, or a figure, by an exact one attached to
+// the ink around it. False if it is neither, and then nothing happened.
+bool Session::snapInk() {
+    if (activeGuide() || builder_.pieces().empty()) return false;
+    auto figure = recogniseLine(penPath_);
+    if (!figure) return false;
+    // Ink that follows a round or bent surface stays on it.
+    size_t points = 0, level = 0;
+    const Stroke& first = builder_.pieces()[0];
+    Vec3 normal = first.points[first.points.size() / 2].normal;
+    for (const Stroke& s : builder_.pieces())
+        for (const StrokePoint& p : s.points) ++points, level += dot(p.normal, normal) > 0.99f;
+    if (level * 10 < points * 7) return false;
+
+    if (figure->round) {
+        // Round figures only become exact; they lie where the line did.
+        if (!corrected_) {
+            penPath_ = std::move(figure->points);
+            penStart_ = penPath_.front();
+            penLast_ = penPath_.back();
+            startLine(penPath_);
+            changed();
+        }
+        return false;
+    }
+
+    auto face = hitFaces(wall_ ? std::vector<Face>{*wall_} : faces_, camera_.ray(penStart_));
+    Ray ray = camera_.ray(penStart_);
+    SnapScene scene{camera_, document_.strokes(), faces_, snapPoints_, ray.origin + ray.dir * sheetDepth_, {}};
+    if (face && !startDepth_) scene.plane = face->normal;
+    std::vector<Vec3> corners = snapCorners(scene, figure->points);
+
+    Stroke ink{{}, brush_, first.size};
+    float total = pathLength(penPath_), along = 0;
+    // Pressure as the pen had it, by the part of the way.
+    std::vector<std::pair<float, float>> pressures;
+    for (const Stroke& s : builder_.pieces())
+        for (const StrokePoint& p : s.points) pressures.push_back({float(pressures.size()), p.pressure});
+    float length3 = 0;
+    for (size_t i = 1; i < corners.size(); ++i) length3 += length(corners[i] - corners[i - 1]);
+    if (!(total > 0) || !(length3 > 0)) return false;
+    auto add = [&](Vec3 p) {
+        size_t at = std::min(static_cast<size_t>(along / length3 * pressures.size()), pressures.size() - 1);
+        ink.points.push_back({p, camera_.eye(), pressures[at].second});
+    };
+    add(corners[0]);
+    for (size_t i = 1; i < corners.size(); ++i) {
+        Vec3 d = corners[i] - corners[i - 1];
+        float len = length(d);
+        int steps = static_cast<int>(len * camera_.scale() / kPointGapPx) + 1;
+        for (int k = 1; k <= steps; ++k) {
+            along += len / steps;
+            add(k == steps ? corners[i] : corners[i - 1] + d * (static_cast<float>(k) / steps));
+        }
+    }
+    builder_ = {};
+    changed();
+    std::vector<Stroke> strokes;
+    strokes.push_back(std::move(ink));
+    addWithMirror(std::move(strokes), {});
+    changed();
+    return true;
+}
+
 // Lets a flat stroke meet the ink that it ends on. This moves it only in depth, so the
 // picture does not change until the view does.
 void Session::joinInk() {
@@ -332,16 +449,25 @@ void Session::finishGuide() {
     guide.origin = camera_.target() + camera_.forward() * sheetDepth_;
     guide.halfDepth = 0.5f * std::max(camera_.width(), camera_.height()) / camera_.scale();
 
-    from_ = {camera_.yaw(), camera_.pitch()};
-    to_ = viewRevealing(camera_, dominantDirection(guide.profile), kRevealAngle);
-    to_.yaw = from_.yaw + std::remainder(to_.yaw - from_.yaw, 2 * kPi);  // the short way round
-    to_.pitch = from_.pitch + std::remainder(to_.pitch - from_.pitch, 2 * kPi);
-    animating_ = true;
-    animationTime_ = 0;
-
+    ViewAngles to = viewRevealing(camera_, dominantDirection(guide.profile), kRevealAngle);
     document_.setGuide(std::move(guide));
     guideVisible_ = true;
     mode_ = Mode::Draw;
+    animateTo(to, camera_.target(), camera_.scale());
+}
+
+void Session::animateTo(ViewAngles to, Vec3 target, float scale) {
+    from_ = {camera_.yaw(), camera_.pitch()};
+    // The short way round.
+    to_.yaw = from_.yaw + std::remainder(to.yaw - from_.yaw, 2 * kPi);
+    to_.pitch = from_.pitch + std::remainder(to.pitch - from_.pitch, 2 * kPi);
+    fromTarget_ = camera_.target();
+    toTarget_ = target;
+    fromScale_ = camera_.scale();
+    toScale_ = scale;
+    animating_ = true;
+    animationTime_ = 0;
+    changed();
 }
 
 void Session::tick(float seconds) {
@@ -351,6 +477,8 @@ void Session::tick(float seconds) {
     float e = t * t * (3 - 2 * t);
     camera_.setAngles(from_.yaw + (to_.yaw - from_.yaw) * e,
                       from_.pitch + (to_.pitch - from_.pitch) * e);
+    camera_.setTarget(fromTarget_ + (toTarget_ - fromTarget_) * e);
+    camera_.setScale(fromScale_ + (toScale_ - fromScale_) * e);
     animating_ = t < 1;
     changed();
 }
@@ -394,13 +522,54 @@ void Session::snapView() {
     changed();
 }
 
-void Session::turnQuarter() {
+void Session::turn(int x, int y) {
+    Vec3 eye = camera_.right() * static_cast<float>(x) + camera_.up() * static_cast<float>(y);
+    Vec3 size{std::abs(eye.x), std::abs(eye.y), std::abs(eye.z)};
+    if (size.x >= size.y && size.x >= size.z) lookFrom({eye.x < 0 ? -1.0f : 1.0f, 0, 0});
+    else if (size.y >= size.z) lookFrom({0, eye.y < 0 ? -1.0f : 1.0f, 0});
+    else lookFrom({0, 0, eye.z < 0 ? -1.0f : 1.0f});
+}
+
+void Session::lookFrom(Vec3 eye) {
     if (penDown_ || animating_) return;
-    from_ = {camera_.yaw(), camera_.pitch()};
-    to_ = {(std::floor(camera_.yaw() / (kPi / 2) + 0.01f) + 1) * (kPi / 2), 0};
-    animating_ = true;
-    animationTime_ = 0;
-    changed();
+    eye = normalize(eye);
+    ViewAngles to{std::atan2(eye.x, eye.z), std::asin(std::clamp(eye.y, -1.0f, 1.0f))};
+    if (std::abs(eye.y) > 0.99f) {
+        to.yaw = std::round(camera_.yaw() / (kPi / 2)) * (kPi / 2);
+        // Seen upside down, the top of the view is on the other side.
+        if (std::cos(camera_.pitch()) < -1e-3f) to.yaw += kPi;
+    }
+    // Turn about the middle of the sketch's depth. Moving the target along the view does
+    // not show.
+    camera_.setTarget(camera_.target() + camera_.forward() * ((near_ + far_) / 2));
+
+    Camera after = camera_;
+    after.setAngles(to.yaw, to.pitch);
+    Vec3 low{1e9f, 1e9f, 1e9f}, high{-1e9f, -1e9f, -1e9f};  // on the screen
+    auto include = [&](Vec3 p) {
+        Vec3 q = after.project(p);
+        low = {std::min(low.x, q.x), std::min(low.y, q.y), std::min(low.z, q.z)};
+        high = {std::max(high.x, q.x), std::max(high.y, q.y), std::max(high.z, q.z)};
+    };
+    for (const Stroke& s : document_.strokes())
+        for (const StrokePoint& p : s.points) include(p.position);
+    for (const Shape& s : document_.shapes())
+        for (Vec3 p : s.outline) include(p), include(p + s.extrusion);
+    float width = static_cast<float>(camera_.width()), height = static_cast<float>(camera_.height());
+    Vec3 target = camera_.target();
+    float scale = camera_.scale();
+    if (low.x <= high.x && (low.x < 0 || low.y < 0 || high.x > width || high.y > height)) {
+        target = target + after.right() * (((low.x + high.x) / 2 - width / 2) / scale) -
+                 after.up() * (((low.y + high.y) / 2 - height / 2) / scale);
+        constexpr float kFill = 0.85f;
+        scale *= std::min({1.0f, kFill * width / std::max(high.x - low.x, 1.0f),
+                           kFill * height / std::max(high.y - low.y, 1.0f)});
+    }
+    animateTo(to, target, scale);
+}
+
+void Session::toggleSnap() {
+    if (!penDown_) snap_ = !snap_;
 }
 
 void Session::setMode(Mode mode) {

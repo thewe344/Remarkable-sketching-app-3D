@@ -11,6 +11,7 @@
 #include "core/correct.h"
 #include "core/eraser.h"
 #include "core/file.h"
+#include "core/snap.h"
 #include "tests/check.h"
 
 namespace {
@@ -479,7 +480,7 @@ void joiningInk() {
                         const Stroke& line = s.document().strokes().back();
                         CHECK(near(line.points.front().position, from, 40 / unit));
                         CHECK(near(line.points.back().position,
-                                   from + (s.camera().right() * (300 / unit)), 40 / unit));
+                                   from + (s.camera().right() * (300 / unit)), 60 / unit));  // follows the axis
                         s.undo();
                         // The other way round: the line ends on the circle.
                         drag(s, {a + Vec2{300, 0}, a + Vec2{150, 0}, a});
@@ -529,6 +530,152 @@ void joiningInk() {
     CHECK(near(turnBy(45), 45, 0.01f) && near(turnBy(78), 78, 0.01f));
 }
 
+// The corners of the last stroke, as snapping places them.
+std::vector<Vec3> cornersOf(const Session& s) { return snapPoints(s.document().strokes().back()); }
+bool hasCorner(const std::vector<Vec3>& corners, Vec3 p) {
+    return std::any_of(corners.begin(), corners.end(), [&](Vec3 c) { return length(c - p) < 2e-3f; });
+}
+// Moves along a path the way a hand does: many samples, a little off.
+void draw(Session& s, const std::vector<Vec2>& path, float shake = 5) {
+    s.penDown(path[0], 0.5f);
+    float along = 0;
+    for (size_t i = 1; i < path.size(); ++i) {
+        Vec2 d = path[i] - path[i - 1];
+        int steps = static_cast<int>(length(d) / 8) + 1;
+        for (int k = 1; k <= steps; ++k, along += 0.21f)
+            s.penMove(path[i - 1] + d * (static_cast<float>(k) / steps) + Vec2{std::sin(along), std::cos(along * 0.8f)} * shake, 0.5f);
+    }
+    s.penUp();
+}
+Vec2 screenOf(const Session& s, Vec3 p) {
+    Vec3 q = s.camera().project(p);
+    return {q.x, q.y};
+}
+
+// A room: a wall, then the ones beside it, the floor and the far wall, each drawn from
+// its own side and a little inaccurately.
+void room() {
+    Session s(W, H);
+    draw(s, {{310, 505}, {1090, 498}, {1100, 1100}, {303, 1096}, {300, 512}});
+    auto wall = cornersOf(s);
+    CHECK(wall.size() == 4);
+    if (wall.size() != 4) return;
+    Vec3 low = wall[0], high = wall[0];
+    for (Vec3 p : wall) {
+        CHECK(near(p.z, 0));
+        low = {std::min(low.x, p.x), std::min(low.y, p.y), 0};
+        high = {std::max(high.x, p.x), std::max(high.y, p.y), 0};
+    }
+    // Exactly upright and level.
+    for (Vec3 p : wall) CHECK((near(p.x, low.x) || near(p.x, high.x)) && (near(p.y, low.y) || near(p.y, high.y)));
+
+    // From the right, the wall is a line. A square drawn beside it, begun away from it,
+    // shares its edge, and does so exactly.
+    s.turn(1, 0);
+    settle(s);
+    Vec2 top = screenOf(s, high), bottom = screenOf(s, {high.x, low.y, 0});
+    CHECK(near(top.x, bottom.x, 0.1f));
+    draw(s, {top + Vec2{-600, 15}, top + Vec2{12, -14}, bottom + Vec2{-10, 13}, bottom + Vec2{-610, -8}, top + Vec2{-598, 12}});
+    auto side = cornersOf(s);
+    CHECK(side.size() == 4 && hasCorner(side, high) && hasCorner(side, {high.x, low.y, 0}));
+    for (Vec3 p : side) CHECK(near(p.x, high.x) && (near(p.y, low.y) || near(p.y, high.y)));
+    float depth = 0;
+    for (Vec3 p : side)
+        if (std::abs(p.z) > std::abs(depth)) depth = p.z;
+    CHECK(near(std::abs(depth), 600 / 702.0f, 0.03f));
+
+    // From above, the floor plan: the walls are lines at right angles, and the figure takes
+    // its size from them.
+    s.turn(0, 1);
+    settle(s);
+    CHECK(near(s.camera().pitch(), kPi / 2, 1e-3f));
+    Vec2 a = screenOf(s, {low.x, 0, 0}), b = screenOf(s, {high.x, 0, 0});
+    Vec2 c = screenOf(s, {high.x, 0, depth}), d = screenOf(s, {low.x, 0, depth});
+    draw(s, {a + Vec2{9, 6}, b + Vec2{-8, 9}, c + Vec2{10, 10}, d + Vec2{12, -9}, a + Vec2{6, 9}});
+    auto roof = cornersOf(s);
+    CHECK(roof.size() == 4);
+    for (Vec3 p : {high, Vec3{low.x, high.y, 0}, Vec3{high.x, high.y, depth}}) CHECK(hasCorner(roof, p));
+
+    // Obliquely, single lines follow the directions of the room, and close the far side.
+    s.lookFrom({1, 0.8f, depth > 0 ? 1.0f : -1.0f});
+    settle(s);
+    Vec3 from{low.x, high.y, depth}, to{low.x, low.y, depth};
+    draw(s, {screenOf(s, from) + Vec2{7, 5}, screenOf(s, to) + Vec2{4, -12}}, 2);
+    auto post = cornersOf(s);
+    CHECK(post.size() == 2 && hasCorner(post, from));
+    if (post.size() == 2) CHECK(near(post[0].x, post[1].x) && near(post[0].z, post[1].z) && std::abs(post[0].y - post[1].y) > 0.5f);
+    to = from.y == post[0].y ? post[1] : post[0];
+    draw(s, {screenOf(s, to), screenOf(s, {high.x, low.y, depth}) + Vec2{-9, 9}}, 2);
+    auto foot = cornersOf(s);
+    CHECK(foot.size() == 2 && hasCorner(foot, to) && hasCorner(foot, {high.x, low.y, depth}));
+
+    // A window, drawn inside the first wall in an oblique view, lies in that wall.
+    size_t count = s.document().strokes().size();
+    s.lookFrom({0.6f, 0.4f, depth > 0 ? -1.0f : 1.0f});
+    settle(s);
+    float w = high.x - low.x, h = high.y - low.y;
+    auto inWall = [&](float x, float y) { return screenOf(s, {low.x + w * x, low.y + h * y, 0}); };
+    draw(s, {inWall(.3f, .3f), inWall(.6f, .3f), inWall(.6f, .7f), inWall(.3f, .7f), inWall(.3f, .3f)}, 2);
+    CHECK(s.document().strokes().size() == count + 1);
+    auto window = cornersOf(s);
+    CHECK(window.size() == 4);
+    for (Vec3 p : window) CHECK(near(p.z, 0));
+
+    // Without snapping, or for a line that is no figure, ink stays as drawn.
+    Session free(W, H);
+    std::vector<Vec2> wave;
+    for (int x = 300; x <= 900; x += 5) wave.push_back({float(x), 700 + 90 * std::sin(x * 0.02f)});
+    draw(free, wave, 0);
+    CHECK(near(screenOf(free, free.document().strokes()[0].points[40].position).y,
+               700 + 90 * std::sin(0.02f * screenOf(free, free.document().strokes()[0].points[40].position).x), 2));
+    std::vector<Vec2> arc;
+    for (int i = 0; i <= 40; ++i) arc.push_back({700 + 300 * std::cos(i * 0.05f), 700 + 300 * std::sin(i * 0.05f)});
+    CHECK(!recogniseLine(arc) && !recogniseLine(wave) && !recogniseLine({{10, 10}, {40, 12}}));
+    free.toggleSnap();
+    draw(free, {{300, 900}, {900, 930}}, 0);
+    CHECK(near(screenOf(free, free.document().strokes().back().points.back().position).y, 930, 1));
+}
+
+void turning() {
+    Session s(W, H);
+    auto go = [&](int x, int y) {
+        s.turn(x, y);
+        settle(s);
+        return s.camera().eye();
+    };
+    CHECK(near(go(1, 0), {1, 0, 0}) && near(go(1, 0), {0, 0, -1}) && near(go(-1, 0), {1, 0, 0}));
+    CHECK(near(go(0, 1), {0, 1, 0}) && near(go(0, -1), {1, 0, 0}) && near(go(0, -1), {0, -1, 0}));
+    CHECK(near(go(0, 1), {1, 0, 0}) && near(go(-1, 0), {0, 0, 1}) && near(s.camera().up(), {0, 1, 0}));
+    // From above, right leads to the right side, upright.
+    go(0, 1);
+    CHECK(near(go(1, 0), {1, 0, 0}) && near(s.camera().up(), {0, 1, 0}));
+
+    // A turn that would take the sketch off the screen brings it back.
+    Session big(W, H);
+    draw(big, {{100, 60}, {1300, 60}, {1300, 1700}, {100, 1700}, {100, 60}}, 0);
+    big.zoomAt(1.4f, {W / 2.0f, 0});
+    for (int i = 0; i < 4; ++i) {
+        big.turn(i % 2, 1 - i % 2);
+        settle(big);
+        for (const auto& p : big.document().strokes()[0].points) {
+            Vec2 at = screenOf(big, p.position);
+            CHECK(at.x >= 0 && at.y >= 0 && at.x <= W && at.y <= H);
+        }
+    }
+
+    ViewCube cube({1000, 1000, 1250, 1250});
+    s.resetView();
+    Vec2 middle{1125, 1125};
+    auto eye = [&](Vec2 off) { return cube.press(s.camera(), middle + off).eye.value_or(Vec3{}); };
+    CHECK(near(eye({0, 0}), {0, 0, 1}) && near(eye({40, 0}), {1, 0, 1}) && near(eye({40, -40}), {1, 1, 1}));
+    CHECK(near(eye({60, -60}), {1, 1, 1}) && near(eye({0, 62}), {0, -1, 1}));  // just beside it
+    CHECK(cube.press(s.camera(), middle + Vec2{110, 5}).x == 1 && cube.press(s.camera(), middle + Vec2{5, -110}).y == 1);
+    CHECK(cube.press(s.camera(), middle + Vec2{-110, 5}).x == -1 && cube.press(s.camera(), middle + Vec2{5, 110}).y == -1);
+    s.lookFrom({1, 1, 1});
+    settle(s);
+    CHECK(near(s.camera().eye(), normalize(Vec3{1, 1, 1})) && near(eye({0, -30}), {0, 1, 0}));
+}
+
 std::vector<Vec2> ring(Vec2 c, float rx, float ry, float start = 1, float wobble = 0) {
     std::vector<Vec2> out;
     for (int i = 0; i <= 90; ++i) {
@@ -541,7 +688,7 @@ std::vector<Vec2> box(float x0, float y0, float x1, float y1) {
     return {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}, {x0, y0}};
 }
 void quarter(Session& s) {
-    s.turnQuarter();
+    s.turn(1, 0);
     settle(s);
 }
 Vec2 onScreen(const Session& s, Vec3 p) {
@@ -554,28 +701,28 @@ void corrections() {
     std::vector<Vec2> line;
     for (int x = 200; x <= 900; x += 5) line.push_back({float(x), 500 + 9 * std::sin(x * 0.02f)});
     auto out = correctLine(line);
-    CHECK(out && out->size() == 2 && out->front().x == 200 && out->back().x == 900);
+    CHECK(out && out->points.size() == 2 && out->points.front().x == 200 && out->points.back().x == 900);
 
     out = correctLine(ring({500, 600}, 210, 200, 1, 0.02f));
-    CHECK(out && out->size() > 20);
+    CHECK(out && out->points.size() > 20);
     if (out)
-        for (Vec2 p : *out) CHECK(near(length(p - Vec2{500, 600}), 205, 6));
+        for (Vec2 p : out->points) CHECK(near(length(p - Vec2{500, 600}), 205, 6));
 
     out = correctLine(ring({500, 600}, 300, 150));
-    CHECK(out && out->size() > 20);
+    CHECK(out && out->points.size() > 20);
     if (out)
-        for (Vec2 p : *out) CHECK(near(std::hypot((p.x - 500) / 300, (p.y - 600) / 150), 1, 0.05f));
+        for (Vec2 p : out->points) CHECK(near(std::hypot((p.x - 500) / 300, (p.y - 600) / 150), 1, 0.05f));
 
     // A crooked rectangle, begun in the middle of a side.
     out = correctLine({{500, 200}, {805, 208}, {795, 600}, {204, 607}, {196, 204}, {490, 197}});
-    CHECK(out && out->size() == 5);
-    if (out && out->size() == 5)
+    CHECK(out && out->points.size() == 5);
+    if (out && out->points.size() == 5)
         for (int i = 0; i < 4; ++i) {
-            Vec2 d = (*out)[i + 1] - (*out)[i];
+            Vec2 d = out->points[i + 1] - out->points[i];
             CHECK(std::min(std::abs(d.x), std::abs(d.y)) < 0.1f && length(d) > 350);
         }
     out = correctLine({{500, 200}, {800, 700}, {200, 700}, {498, 203}});
-    CHECK(out && out->size() == 4);  // a triangle
+    CHECK(out && out->points.size() == 4);  // a triangle
 
     CHECK(!correctLine({{0, 0}, {5, 5}}));
     CHECK(!correctLine({{0, 0}, {300, 300}, {600, 0}, {900, 300}}));  // a zigzag
@@ -1028,6 +1175,8 @@ int main() {
     canvasLines();
     incrementalDrawingMatchesFull();
     joiningInk();
+    room();
+    turning();
     corrections();
     erasing();
     solids();

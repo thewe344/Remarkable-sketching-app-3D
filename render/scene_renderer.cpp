@@ -49,7 +49,7 @@ void SceneRenderer::update(const Session& session, Canvas& canvas, bool draft) {
     if (session.revision() != revision_ || draft != draft_) {
         revision_ = session.revision();
         draft_ = draft;
-        stroke_ = point_ = guidePoint_ = eraserPoint_ = 0;
+        stroke_ = point_ = guidePoint_ = eraserPoint_ = mark_ = 0;
         canvas.clear();
         if (draft || session.document().shapes().empty()) depth_.clear();
         else drawShapes(session, canvas);
@@ -61,6 +61,7 @@ void SceneRenderer::update(const Session& session, Canvas& canvas, bool draft) {
     drawNewStrokes(session, canvas);
     drawNewGuideLine(session, canvas);
     drawEraser(session, canvas);
+    drawSnapMarks(session, canvas);
 }
 
 void SceneRenderer::drawDraft(const Session& session, Canvas& canvas) {
@@ -149,6 +150,16 @@ void SceneRenderer::drawEraser(const Session& session, Canvas& canvas) {
     for (; eraserPoint_ < path.size(); ++eraserPoint_)
         canvas.line(path[eraserPoint_ ? eraserPoint_ - 1 : 0], kEraserRadiusPx, path[eraserPoint_],
                     kEraserRadiusPx, white);
+}
+
+void SceneRenderer::drawSnapMarks(const Session& session, Canvas& canvas) {
+    constexpr float kSize = 11;
+    for (const auto& marks = session.snapMarks(); mark_ < marks.size(); ++mark_) {
+        Vec2 c = toScreen(session.camera(), marks[mark_]);
+        Vec2 corners[] = {{c.x - kSize, c.y - kSize}, {c.x + kSize, c.y - kSize}, {c.x + kSize, c.y + kSize},
+                          {c.x - kSize, c.y + kSize}};
+        for (int i = 0; i < 4; ++i) canvas.line(corners[i], 1.5f, corners[(i + 1) % 4], 1.5f);
+    }
 }
 
 void SceneRenderer::drawNewStrokes(const Session& session, Canvas& canvas) {
