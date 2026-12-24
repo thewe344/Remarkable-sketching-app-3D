@@ -7,7 +7,8 @@
 // other change redraws everything.
 class SceneRenderer {
 public:
-    void update(const Session& session, Canvas& canvas);
+    // Returns true if it redrew everything, erasing whatever else was on the canvas.
+    bool update(const Session& session, Canvas& canvas);
 
 private:
     void drawGuide(const Session& session, Canvas& canvas);

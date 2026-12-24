@@ -1,22 +1,13 @@
 #include <algorithm>
-#include <cstdio>
 #include <vector>
 
 #include "core/session.h"
 #include "render/canvas.h"
 #include "render/scene_renderer.h"
+#include "render/toolbar.h"
+#include "tests/check.h"
 
 namespace {
-int failures = 0;
-
-#define CHECK(cond)                                                       \
-    do {                                                                  \
-        if (!(cond)) {                                                    \
-            std::printf("%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #cond); \
-            ++failures;                                                   \
-        }                                                                 \
-    } while (0)
-
 bool near(float a, float b, float eps = 1e-4f) { return std::abs(a - b) <= eps; }
 bool near(Vec3 a, Vec3 b, float eps = 1e-4f) { return length(a - b) <= eps; }
 
@@ -344,6 +335,22 @@ void incrementalDrawingMatchesFull() {
     s.orbit({100, 50});
     CHECK(matchesFull());
 }
+
+void toolbar() {
+    Session s(W, H);
+    auto press = [&](int button) { return Toolbar::press({72.0f + 112 * button, H - 72.0f}, s); };
+    CHECK(!Toolbar::press({72, H - 200.0f}, s));
+    CHECK(!Toolbar::press({126, H - 72.0f}, s));  // between two buttons
+    drag(s, {{702, 600}, {702, 1200}});
+    settle(s);
+    drag(s, {{702, 800}, {702, 900}});
+    CHECK(press(1) && s.document().strokes().empty());
+    CHECK(press(2) && s.document().strokes().size() == 1);
+    CHECK(press(3) && !s.guideVisible());
+    CHECK(press(0) && s.mode() == Session::Mode::Guide);
+    CHECK(press(0) && s.mode() == Session::Mode::Draw);
+    CHECK(press(4) && s.camera().yaw() == 0);
+}
 }  // namespace
 
 int main() {
@@ -355,10 +362,6 @@ int main() {
     undoRedo();
     canvasLines();
     incrementalDrawingMatchesFull();
-    if (failures) {
-        std::printf("%d check(s) failed\n", failures);
-        return 1;
-    }
-    std::puts("all tests passed");
-    return 0;
+    toolbar();
+    return testResult();
 }

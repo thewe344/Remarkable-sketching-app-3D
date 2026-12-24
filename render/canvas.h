@@ -22,6 +22,7 @@ public:
     const uint8_t* row(int y) const { return &pixels_[static_cast<size_t>(y) * width_]; }
 
     void clear();
+    void erase(Rect r);  // r must lie on the canvas
     void square(Vec2 centre, int size);
     // Round-capped line whose radius runs from ra to rb.
     void line(Vec2 a, float ra, Vec2 b, float rb);

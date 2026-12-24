@@ -9,6 +9,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(ORBILINE_DESKTOP "Build the SDL2 desktop app" ON)
+option(ORBILINE_RM2 "Build the reMarkable 2 app (Linux only)" OFF)
 option(ORBILINE_TESTS "Build the unit tests" ON)
 
 add_compile_options(-Wall -Wextra)
@@ -17,7 +18,7 @@ add_library(orbiline_core STATIC
   core/camera.cpp core/guide.cpp core/stroke.cpp core/document.cpp core/session.cpp)
 target_include_directories(orbiline_core PUBLIC ${CMAKE_SOURCE_DIR})
 
-add_library(orbiline_render STATIC render/canvas.cpp render/scene_renderer.cpp)
+add_library(orbiline_render STATIC render/canvas.cpp render/scene_renderer.cpp render/toolbar.cpp)
 target_link_libraries(orbiline_render PUBLIC orbiline_core)
 
 if(ORBILINE_DESKTOP)
@@ -31,9 +32,20 @@ if(ORBILINE_DESKTOP)
   endif()
 endif()
 
+if(ORBILINE_RM2)
+  add_executable(orbiline-rm2 platform/rm2/main.cpp platform/rm2/qtfb.cpp platform/rm2/pen.cpp)
+  target_link_libraries(orbiline-rm2 PRIVATE orbiline_render rt)
+  target_link_options(orbiline-rm2 PRIVATE $<$<CONFIG:Release>:-s>)
+endif()
+
 if(ORBILINE_TESTS)
   enable_testing()
   add_executable(orbiline_tests tests/tests.cpp)
   target_link_libraries(orbiline_tests PRIVATE orbiline_render)
   add_test(NAME orbiline_tests COMMAND orbiline_tests)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(orbiline_pen_tests tests/pen_tests.cpp platform/rm2/pen.cpp)
+    target_link_libraries(orbiline_pen_tests PRIVATE orbiline_core)
+    add_test(NAME orbiline_pen_tests COMMAND orbiline_pen_tests)
+  endif()
 endif()

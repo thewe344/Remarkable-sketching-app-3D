@@ -1,0 +1,11 @@
+{
+  "name": "Orbiline",
+  "application": "orbiline",
+  "qtfb": true,
+  "disablesWindowedMode": true,
+  "aspectRatio": "original",
+  "environment": {
+    "ORBILINE_REFRESH_MODE": "0",
+    "ORBILINE_FRAME_MS": "40"
+  }
+}

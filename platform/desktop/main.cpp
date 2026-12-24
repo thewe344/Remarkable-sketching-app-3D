@@ -10,6 +10,7 @@
 #include "core/session.h"
 #include "render/canvas.h"
 #include "render/scene_renderer.h"
+#include "render/toolbar.h"
 
 namespace {
 // The reMarkable 2 screen in portrait. The window shows it scaled to fit.
@@ -102,8 +103,10 @@ int main(int argc, char** argv) {
                     (e.button.button == SDL_BUTTON_LEFT && shift)) {
                     orbiting = true;
                 } else if (e.button.button == SDL_BUTTON_LEFT) {
+                    Vec2 at{float(e.button.x), float(e.button.y)};
+                    if (Toolbar::press(at, session)) break;
                     drawing = true;
-                    session.penDown({float(e.button.x), float(e.button.y)}, pressure);
+                    session.penDown(at, pressure);
                 }
                 SDL_CaptureMouse(SDL_TRUE);
                 break;
@@ -170,7 +173,7 @@ int main(int argc, char** argv) {
         session.tick(std::min((now - lastTick) / 1000.0f, 0.033f));
         lastTick = now;
 
-        scene.update(session, canvas);
+        if (scene.update(session, canvas)) Toolbar::draw(session, canvas);
         upload(texture, canvas, uploadBuffer);
         SDL_SetRenderDrawColor(renderer, 128, 128, 128, 255);
         SDL_RenderClear(renderer);

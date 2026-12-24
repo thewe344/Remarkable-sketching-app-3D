@@ -12,6 +12,14 @@ void Canvas::clear() {
     dirty_ = {0, 0, width_, height_};
 }
 
+void Canvas::erase(Rect r) {
+    for (int y = r.y0; y < r.y1; ++y) {
+        uint8_t* p = &pixels_[static_cast<size_t>(y) * width_];
+        std::fill(p + r.x0, p + r.x1, uint8_t{255});
+    }
+    markDirty(r);
+}
+
 void Canvas::markDirty(Rect r) {
     if (r.empty()) return;
     if (dirty_.empty())

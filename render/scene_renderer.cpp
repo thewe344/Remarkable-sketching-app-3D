@@ -19,8 +19,9 @@ Vec2 toScreen(const Camera& camera, Vec3 p) {
 }
 }  // namespace
 
-void SceneRenderer::update(const Session& session, Canvas& canvas) {
-    if (session.revision() != revision_) {
+bool SceneRenderer::update(const Session& session, Canvas& canvas) {
+    bool full = session.revision() != revision_;
+    if (full) {
         revision_ = session.revision();
         stroke_ = point_ = guidePoint_ = 0;
         canvas.clear();
@@ -28,6 +29,7 @@ void SceneRenderer::update(const Session& session, Canvas& canvas) {
     }
     drawNewStrokes(session, canvas);
     drawNewGuideLine(session, canvas);
+    return full;
 }
 
 void SceneRenderer::drawNewStrokes(const Session& session, Canvas& canvas) {
