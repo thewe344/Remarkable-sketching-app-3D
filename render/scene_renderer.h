@@ -14,10 +14,14 @@ class SceneRenderer {
 public:
     void update(const Session& session, Canvas& canvas, bool draft = false);
 
+    void invalidate() { revision_ = 0; }  // the canvas was used for something else
+
 private:
     void drawMirror(const Session& session, Canvas& canvas);
     void drawShapes(const Session& session, Canvas& canvas);
     void drawContours(const Session& session, Canvas& canvas, const Shape& shape, bool corners);
+    void drawGrid(const Session& session, Canvas& canvas);
+    void drawSelection(const Session& session, Canvas& canvas);
     void drawEraser(const Session& session, Canvas& canvas);
     void drawSnapMarks(const Session& session, Canvas& canvas);
     void drawGuide(const Session& session, Canvas& canvas);
@@ -29,6 +33,6 @@ private:
     bool draft_ = false;
     // How far drawing has got. Strokes are numbered through the document and on
     // into the live ones; committing a live stroke keeps its number.
-    size_t stroke_ = 0, point_ = 0, guidePoint_ = 0, eraserPoint_ = 0, mark_ = 0;
+    size_t stroke_ = 0, point_ = 0, guidePoint_ = 0, eraserPoint_ = 0, mark_ = 0, lasso_ = 0;
     std::vector<float> depth_;  // of the nearest face at each pixel; empty without shapes
 };

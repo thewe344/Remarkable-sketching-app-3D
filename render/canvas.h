@@ -1,6 +1,6 @@
 #pragma once
 #include <cstdint>
-#include <cstring>
+#include <string>
 #include <vector>
 
 #include "core/math.h"
@@ -12,12 +12,9 @@ struct Rect {
     int height() const { return y1 - y0; }
 };
 
-// Size of Canvas::text(): each character cell is 6x7 dots of `scale` pixels. Capital
-// letters, digits and a little punctuation; anything else is a space.
-inline int textWidth(const char* s, int scale) {
-    return static_cast<int>(std::strlen(s)) * 6 * scale - scale;
-}
-inline int textHeight(int scale) { return 7 * scale; }
+enum class Font { Small, Body, Title };
+int textWidth(const std::string& s, Font font);
+int textHeight(Font font);  // of the capital letters
 
 // How line() marks the pixels it covers. Greys are patterns of black pixels fixed to the
 // screen, so overlapping parts of a line do not get darker.
@@ -50,9 +47,11 @@ public:
     void clear();
     void fill(Rect r, bool black);
     void copy(const Canvas& from, int x, int y);
-    void text(int x, int y, const char* s, int scale, bool black);
-    // The same letters on a slanted surface: `right` and `down` are one dot's steps.
-    void slantedText(Vec2 topLeft, Vec2 right, Vec2 down, const char* s);
+    // Printable ASCII; (x, y) is the top left corner of the capital letters.
+    void text(int x, int y, const std::string& s, Font font, bool black = true);
+    // In the title font on a slanted surface: `right` and `down` are one font pixel's steps.
+    void slantedText(Vec2 topLeft, Vec2 right, Vec2 down, const std::string& s);
+    void roundRect(Rect r, int radius, bool black);
     // Drawn since takeDirty().
     Rect dirty() const { return dirty_; }
     void square(Vec2 centre, int size);

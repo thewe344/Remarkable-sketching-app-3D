@@ -14,9 +14,9 @@ struct Side {
     Vec3 normal, right, down;
 };
 const Side kSides[] = {
-    {"FRONT", {0, 0, 1}, {1, 0, 0}, {0, -1, 0}},  {"BACK", {0, 0, -1}, {-1, 0, 0}, {0, -1, 0}},
-    {"RIGHT", {1, 0, 0}, {0, 0, -1}, {0, -1, 0}}, {"LEFT", {-1, 0, 0}, {0, 0, 1}, {0, -1, 0}},
-    {"TOP", {0, 1, 0}, {1, 0, 0}, {0, 0, 1}},     {"BOTTOM", {0, -1, 0}, {1, 0, 0}, {0, 0, -1}},
+    {"Front", {0, 0, 1}, {1, 0, 0}, {0, -1, 0}},  {"Back", {0, 0, -1}, {-1, 0, 0}, {0, -1, 0}},
+    {"Right", {1, 0, 0}, {0, 0, -1}, {0, -1, 0}}, {"Left", {-1, 0, 0}, {0, 0, 1}, {0, -1, 0}},
+    {"Top", {0, 1, 0}, {1, 0, 0}, {0, 0, 1}},     {"Bottom", {0, -1, 0}, {1, 0, 0}, {0, 0, -1}},
 };
 }  // namespace
 
@@ -44,11 +44,11 @@ void ViewCube::draw(const Camera& view, Canvas& canvas) const {
         for (int i = 0; i < 4; ++i) corners[i] = at(side.normal + side.right * x[i] + side.down * y[i]);
         for (int i = 0; i < 4; ++i) canvas.line(corners[i], 1.5f, corners[(i + 1) % 4], 1.5f);
         if (facing < 0.3f) continue;
-        constexpr float kDot = 0.052f;
-        int n = static_cast<int>(std::strlen(side.name)) * 6 - 1;
+        constexpr float kPixel = 0.0088f;  // of the title font, in halves of the side
         Vec2 middle = at(side.normal);
-        Vec2 right = (at(side.normal + side.right) - middle) * kDot, down = (at(side.normal + side.down) - middle) * kDot;
-        canvas.slantedText(middle - right * (n / 2.0f) - down * 3.5f, right, down, side.name);
+        Vec2 right = (at(side.normal + side.right) - middle) * kPixel, down = (at(side.normal + side.down) - middle) * kPixel;
+        canvas.slantedText(middle - right * (textWidth(side.name, Font::Title) / 2.0f) - down * (textHeight(Font::Title) / 2.0f),
+                           right, down, side.name);
     }
 
     float size = static_cast<float>(area_.width()), depth = kArrow * size;

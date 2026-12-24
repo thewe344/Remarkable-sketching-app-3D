@@ -3,8 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
-#include "core/eraser.h"
 #include "render/brush.h"
+#include "render/icon.h"
 
 namespace {
 constexpr int kGridCells = 24;     // along the guide's depth
@@ -26,15 +26,15 @@ const Vec3 kLight = normalize({-0.35f, 0.6f, 0.8f});
 
 float shade(const Session& session, const Face& face) {
     float tone = kTones[session.document().shapes()[face.shape].tone];
-    if (!session.light()) return tone;
-    Vec3 n = dot(face.normal, session.camera().eye()) < 0 ? -face.normal : face.normal;
+    if (!session.look().light) return tone;
+    Vec3 n = dot(face.normal, session.camera().towardsViewer(face.points[0])) < 0 ? -face.normal : face.normal;
     float shadow = std::min((0.75f - std::max(dot(n, kLight), 0.0f)) * 0.6f, 0.5f);
     return 1 - (1 - tone) * (1 - std::max(shadow, 0.0f));
 }
 
 // How far a depth is from the front of the sketch to its back, 0 to 1.
 float distanceCue(const Session& session, float depth) {
-    if (!session.depthCue()) return 0;
+    if (!session.look().depthCue) return 0;
     float range = std::max(session.farDepth() - session.nearDepth(), kMinCueRangePx / session.camera().scale());
     return std::clamp((depth - session.nearDepth()) / range, 0.0f, 1.0f);
 }
@@ -49,36 +49,51 @@ void SceneRenderer::update(const Session& session, Canvas& canvas, bool draft) {
     if (session.revision() != revision_ || draft != draft_) {
         revision_ = session.revision();
         draft_ = draft;
-        stroke_ = point_ = guidePoint_ = eraserPoint_ = mark_ = 0;
+        stroke_ = point_ = guidePoint_ = eraserPoint_ = mark_ = lasso_ = 0;
         canvas.clear();
         if (draft || session.document().shapes().empty()) depth_.clear();
         else drawShapes(session, canvas);
+        if (session.look().grid) drawGrid(session, canvas);
         if (session.mirror()) drawMirror(session, canvas);
         if (session.guideVisible() && session.document().guide()) drawGuide(session, canvas);
         if (draft) drawDraft(session, canvas);
+        drawSelection(session, canvas);
     }
     if (draft) return;
     drawNewStrokes(session, canvas);
     drawNewGuideLine(session, canvas);
     drawEraser(session, canvas);
     drawSnapMarks(session, canvas);
+    for (const auto& lasso = session.lasso(); lasso_ < lasso.size(); ++lasso_)
+        canvas.line(lasso[lasso_ ? lasso_ - 1 : 0], 1, lasso[lasso_], 1, {0.5f, 0.5f});
 }
 
 void SceneRenderer::drawDraft(const Session& session, Canvas& canvas) {
     const Camera& camera = session.camera();
-    for (const Stroke& stroke : session.document().strokes()) {
-        const auto& pts = stroke.points;
-        Vec2 prev = toScreen(camera, pts[0].position);
-        if (pts.size() == 1) canvas.square(prev, kDotSize);
+    const auto& change = session.liveTransform();
+    for (size_t n = 0; n < session.document().strokes().size(); ++n) {
+        const auto& pts = session.document().strokes()[n].points;
+        bool changing = change && session.selection().hasStroke(n);
+        auto placed = [&](size_t i) { return changing ? change->point(pts[i].position) : pts[i].position; };
+        Vec2 prev = toScreen(camera, placed(0));
+        bool shown = camera.inFront(placed(0));
+        if (pts.size() == 1 && shown) canvas.square(prev, kDotSize);
         for (size_t i = 1; i < pts.size(); ++i) {
-            Vec2 next = toScreen(camera, pts[i].position);
-            if (i + 1 < pts.size() && std::abs(next.x - prev.x) + std::abs(next.y - prev.y) < kDraftStepPx)
+            Vec3 p = placed(i);
+            Vec2 next = toScreen(camera, p);
+            bool visible = camera.inFront(p);
+            if (i + 1 < pts.size() && visible == shown &&
+                std::abs(next.x - prev.x) + std::abs(next.y - prev.y) < kDraftStepPx)
                 continue;
-            canvas.thinLine(prev, next);
+            if (visible && shown) canvas.thinLine(prev, next);
             prev = next;
+            shown = visible;
         }
     }
-    for (const Shape& shape : session.document().shapes()) drawContours(session, canvas, shape, false);
+    for (size_t n = 0; n < session.document().shapes().size(); ++n) {
+        const Shape& shape = session.document().shapes()[n];
+        drawContours(session, canvas, change && session.selection().hasShape(n) ? (*change)(shape) : shape, false);
+    }
     if (const auto& pull = session.livePull()) {
         drawContours(session, canvas, *pull, true);
         size_t n = pull->outline.size();
@@ -95,11 +110,12 @@ void SceneRenderer::drawContours(const Session& session, Canvas& canvas, const S
     size_t n = shape.outline.size(), walls = shape.walls();
     auto facing = [&](size_t wall) {
         Vec3 side = shape.outline[(wall + 1) % n] - shape.outline[wall];
-        return dot(cross(side, shape.extrusion), camera.eye()) > 0;
+        return dot(cross(side, shape.extrusion), camera.towardsViewer(shape.outline[wall])) > 0;
     };
     for (size_t i = 0; i < n && walls > 0; ++i) {
         bool corner = shape.corner(i);
         if (corner ? !corners : facing((i + n - 1) % n) == facing(i)) continue;
+        if (!camera.inFront(shape.outline[i]) || !camera.inFront(shape.outline[i] + shape.extrusion)) continue;
         Vec3 a = camera.project(shape.outline[i]), b = camera.project(shape.outline[i] + shape.extrusion);
         if (draft_) {
             canvas.thinLine({a.x, a.y}, {b.x, b.y});
@@ -109,7 +125,7 @@ void SceneRenderer::drawContours(const Session& session, Canvas& canvas, const S
         float lift = (kInkLiftPx + 2 * kContourRadius) / camera.scale();
         canvas.line({a.x, a.y}, kContourRadius * (1 - (1 - kFarWidth) * cueA), {b.x, b.y},
                     kContourRadius * (1 - (1 - kFarWidth) * cueB),
-                    {1, 1, false, false, depth_.empty() ? nullptr : depth_.data(), a.z - lift, b.z - lift});
+                    {1, 1, false, false, depth_.empty() ? nullptr : depth_.data(), camera.bufferDepth(a.z) - lift, camera.bufferDepth(b.z) - lift});
     }
 }
 
@@ -118,15 +134,23 @@ void SceneRenderer::drawShapes(const Session& session, Canvas& canvas) {
     depth_.assign(static_cast<size_t>(canvas.width()) * canvas.height(), kFar);
     std::vector<Vec2> outline;
     for (const Face& face : facesOf(session.document().shapes())) {
-        // Depth over the screen, from the plane's equation.
-        float nx = dot(face.normal, camera.right()), ny = dot(face.normal, camera.up());
-        float nz = dot(face.normal, camera.forward());
-        if (std::abs(nz) < 0.01f) continue;  // edge-on
-        Vec3 first = camera.project(face.points[0]);
-        DepthPlane plane{0, -nx / nz / camera.scale(), ny / nz / camera.scale()};
-        plane.at = first.z - plane.dx * first.x - plane.dy * first.y;
+        DepthPlane plane;
+        if (!camera.bufferPlane(face.normal, face.points[0], plane.at, plane.dx, plane.dy)) continue;  // edge-on
         outline.clear();
-        for (Vec3 p : face.points) outline.push_back(toScreen(camera, p));
+        // Cut off what is not in front of the viewer.
+        for (size_t i = 0; i < face.points.size(); ++i) {
+            Vec3 a = face.points[i], b = face.points[(i + 1) % face.points.size()];
+            bool in = camera.inFront(a);
+            if (in) outline.push_back(toScreen(camera, a));
+            if (in == camera.inFront(b)) continue;
+            Vec3 inside = in ? a : b, outside = in ? b : a;
+            for (int k = 0; k < 16; ++k) {
+                Vec3 middle = (inside + outside) * 0.5f;
+                (camera.inFront(middle) ? inside : outside) = middle;
+            }
+            outline.push_back(toScreen(camera, inside));
+        }
+        if (outline.size() < 3) continue;
         canvas.polygon(outline, shade(session, face), plane, 0.75f / camera.scale(), depth_);
     }
     for (const Shape& shape : session.document().shapes()) drawContours(session, canvas, shape, false);
@@ -139,7 +163,82 @@ void SceneRenderer::drawMirror(const Session& session, Canvas& canvas) {
     for (int i = -kDots; i <= kDots; ++i) {
         float t = kHalf * i / kDots;
         for (Vec3 p : {Vec3{0, t, -kHalf}, Vec3{0, t, kHalf}, Vec3{0, -kHalf, t}, Vec3{0, kHalf, t}})
-            canvas.square(toScreen(session.camera(), p), kDotSize + 1);
+            if (session.camera().inFront(p)) canvas.square(toScreen(session.camera(), p), kDotSize + 1);
+    }
+}
+
+// Dots, or crosses at every fifth place, where no face is in front.
+void SceneRenderer::drawGrid(const Session& session, Canvas& canvas) {
+    auto grid = session.grid();
+    if (!grid) return;
+    const Camera& camera = session.camera();
+    constexpr int kHalf = Session::Grid::kHalf;
+    for (int y = -kHalf; y <= kHalf; ++y)
+        for (int x = -kHalf; x <= kHalf; ++x) {
+            bool major = x % 5 == 0 && y % 5 == 0;
+            if (draft_ && !major && !(std::abs(x) == kHalf || std::abs(y) == kHalf)) continue;
+            Vec3 p = grid->centre + grid->right * (x * grid->step) + grid->down * (y * grid->step);
+            if (!camera.inFront(p)) continue;
+            Vec3 s = camera.project(p);
+            if (!(s.x > 6 && s.y > 6 && s.x < canvas.width() - 7 && s.y < canvas.height() - 7)) continue;
+            int px = static_cast<int>(s.x + 0.5f), py = static_cast<int>(s.y + 0.5f);
+            if (!depth_.empty() && camera.bufferDepth(s.z) > depth_[static_cast<size_t>(py) * canvas.width() + px]) continue;
+            canvas.square({s.x, s.y}, kDotSize);
+            if (!major || draft_) continue;
+            canvas.thinLine({s.x - 5, s.y}, {s.x + 5, s.y});
+            canvas.thinLine({s.x, s.y - 5}, {s.x, s.y + 5});
+        }
+}
+
+void SceneRenderer::drawSelection(const Session& session, Canvas& canvas) {
+    const auto& box = session.selectionBox();
+    if (!box) return;
+    if (!draft_) {
+        // Picked ink is thicker, and picked shapes have thick outlines.
+        const Camera& camera = session.camera();
+        auto thick = [&](Vec3 a, Vec3 b) {
+            if (!camera.inFront(a) || !camera.inFront(b)) return;
+            Vec3 p = camera.project(a), q = camera.project(b);
+            float lift = (kInkLiftPx + 6) / camera.scale();
+            canvas.line({p.x, p.y}, 3, {q.x, q.y}, 3,
+                        {1, 1, false, false, depth_.empty() ? nullptr : depth_.data(), camera.bufferDepth(p.z) - lift,
+                         camera.bufferDepth(q.z) - lift});
+        };
+        for (size_t n : session.selection().strokes) {
+            const auto& pts = session.document().strokes()[n].points;
+            for (size_t i = 1; i < pts.size(); ++i) thick(pts[i - 1].position, pts[i].position);
+        }
+        for (size_t n : session.selection().shapes) {
+            const Shape& s = session.document().shapes()[n];
+            for (size_t i = 0; i + (s.closed ? 0 : 1) < s.outline.size(); ++i)
+                thick(s.outline[i], s.outline[(i + 1) % s.outline.size()]);
+        }
+    }
+    auto dashes = [&](Vec2 a, Vec2 b) {
+        constexpr float kDash = 14;
+        float len = length(b - a), limit = canvas.width() + 2.0f * canvas.height();
+        if (!(len > 0 && len < limit)) return;
+        Vec2 d = (b - a) * (1 / len);
+        for (float at = 0; at < len; at += 2 * kDash) canvas.line(a + d * at, 1, a + d * std::min(at + kDash, len), 1);
+    };
+    Vec2 a = box->low, c = box->high, b{c.x, a.y}, d{a.x, c.y};
+    dashes(a, b), dashes(b, c), dashes(d, c), dashes(a, d);
+    constexpr float kHandle = 20;
+    Ink white;
+    white.white = true;
+    auto disc = [&](Vec2 p) {
+        canvas.line(p, kHandle, p, kHandle);
+        canvas.line(p, kHandle - 3, p, kHandle - 3, white);
+    };
+    disc(box->rotate);
+    drawIcon(canvas, Icon::Turn, box->rotate, 26);
+    disc(box->resize);
+    Vec2 r = box->resize, e{7, -7};
+    canvas.line(r - e, 1.5f, r + e, 1.5f);
+    for (float s : {1.0f, -1.0f}) {
+        Vec2 tip = r + e * s;
+        canvas.line(tip, 1.5f, tip - Vec2{8 * s, 0}, 1.5f);
+        canvas.line(tip, 1.5f, tip + Vec2{0, 8 * s}, 1.5f);
     }
 }
 
@@ -148,8 +247,8 @@ void SceneRenderer::drawEraser(const Session& session, Canvas& canvas) {
     Ink white;
     white.white = true;
     for (; eraserPoint_ < path.size(); ++eraserPoint_)
-        canvas.line(path[eraserPoint_ ? eraserPoint_ - 1 : 0], kEraserRadiusPx, path[eraserPoint_],
-                    kEraserRadiusPx, white);
+        canvas.line(path[eraserPoint_ ? eraserPoint_ - 1 : 0], session.eraserRadius(),
+                    path[eraserPoint_], session.eraserRadius(), white);
 }
 
 void SceneRenderer::drawSnapMarks(const Session& session, Canvas& canvas) {
@@ -170,21 +269,22 @@ void SceneRenderer::drawNewStrokes(const Session& session, Canvas& canvas) {
     while (stroke_ < total) {
         const Stroke& stroke = stroke_ < done.size() ? done[stroke_] : live[stroke_ - done.size()];
         const auto& pts = stroke.points;
-        float size = stroke.size * camera.scale();
         struct Place {
+            bool visible;
             Vec2 at;
             float depth;
             Mark mark;
         };
         auto place = [&](const StrokePoint& p) {
             Vec3 s = camera.project(p.position);
-            Mark mark = markOf(stroke.brush, p.pressure, size);
+            Mark mark = markOf(stroke.brush, p.pressure, stroke.size * camera.scaleAt(s.z));
             float cue = distanceCue(session, s.z);
             mark.radius *= 1 - (1 - kFarWidth) * cue;
             if (mark.grain || mark.density < 1) mark.density *= 1 - (1 - kFarDensity) * cue;
-            return Place{{s.x, s.y}, s.z - (kInkLiftPx + 2 * mark.radius) / camera.scale(), mark};
+            return Place{camera.inFront(p.position), {s.x, s.y}, camera.bufferDepth(s.z) - (kInkLiftPx + 2 * mark.radius) / camera.scale(), mark};
         };
         auto draw = [&](const Place& a, const Place& b) {
+            if (!a.visible || !b.visible) return;
             canvas.line(a.at, a.mark.radius, b.at, b.mark.radius,
                         {a.mark.density, b.mark.density, a.mark.grain || b.mark.grain, false,
                          depth_.empty() ? nullptr : depth_.data(), a.depth, b.depth});
@@ -215,7 +315,7 @@ void SceneRenderer::drawGuide(const Session& session, Canvas& canvas) {
     const ExtrudedGuide& g = *session.document().guide();
     const Camera& camera = session.camera();
     auto dot = [&](Vec2 p, float depth) {
-        canvas.square(toScreen(camera, g.at(p, depth)), kDotSize);
+        if (Vec3 at = g.at(p, depth); camera.inFront(at)) canvas.square(toScreen(camera, at), kDotSize);
     };
     float cell = 2 * g.halfDepth / kGridCells;
     float fine = cell / kEdgeDotsPerCell;

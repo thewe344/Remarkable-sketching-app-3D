@@ -24,7 +24,7 @@ public:
         float cost = preferred_ ? std::abs(p.z - *preferred_) : p.z;
         bool better = distance < distance_ - tie_ || cost < cost_;
         if (!better && distance >= distance_) return;
-        if (isHidden(camera_, faces_, camera_.ray({p.x, p.y}).origin + camera_.forward() * p.z)) return;
+        if (isHidden(camera_, faces_, camera_.unproject({p.x, p.y}, p.z))) return;
         if (better) {
             cost_ = cost;
             place_ = p;
@@ -186,7 +186,7 @@ std::optional<size_t> pickStroke(const Camera& camera, const std::vector<Stroke>
             float distance = length(a + d * t - pixel);
             // Of ink in the same place, the front one.
             bool better = distance < nearest - kInkTiePx || (best && distance < nearest + kInkTiePx && at.z < front);
-            if (!better || isHidden(camera, faces, camera.ray({at.x, at.y}).origin + camera.forward() * at.z))
+            if (!better || isHidden(camera, faces, camera.unproject({at.x, at.y}, at.z)))
                 continue;
             nearest = std::min(nearest, distance);
             front = at.z;

@@ -32,5 +32,5 @@ inline Vec3 normalize(Vec3 a) {
 }
 
 struct Ray {
-    Vec3 origin, dir;  // dir is unit length
+    Vec3 origin, dir;
 };

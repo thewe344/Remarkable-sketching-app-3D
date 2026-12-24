@@ -93,7 +93,7 @@ int main(int argc, char** argv) {
         SDL_GetMouseState(&x, &y);
         Vec2 at;
         SDL_RenderWindowToLogical(renderer, x, y, &at.x, &at.y);
-        app.session().zoomAt(factor, at);
+        app.zoomAt(factor, at);
     };
     auto handle = [&](const SDL_Event& e) {
         switch (e.type) {

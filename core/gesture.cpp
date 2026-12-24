@@ -74,6 +74,7 @@ std::optional<Vec2> TouchGesture::release(int id, int64_t now) {
     if (moved_ && !ignored_ && count == 1) session_.snapView();
     cancel();
     if (tap && count == 2) session_.undo();
+    if (tap && count == 3) session_.redo();
     if (tap && count == 1) return at;
     return std::nullopt;
 }

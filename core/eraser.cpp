@@ -11,8 +11,8 @@ constexpr float kStepPx = 2;
 // The erased part of the screen, in cells of kStepPx.
 class Mask {
 public:
-    Mask(int width, int height, const std::vector<Vec2>& path)
-        : columns_(static_cast<int>(width / kStepPx) + 1), rows_(static_cast<int>(height / kStepPx) + 1),
+    Mask(int width, int height, const std::vector<Vec2>& path, float radius)
+        : r(radius), columns_(static_cast<int>(width / kStepPx) + 1), rows_(static_cast<int>(height / kStepPx) + 1),
           cells_(static_cast<size_t>(columns_) * rows_, 0) {
         disc(path[0]);
         for (size_t i = 1; i < path.size(); ++i) {
@@ -33,7 +33,6 @@ public:
 
 private:
     void disc(Vec2 c) {
-        constexpr float r = kEraserRadiusPx;
         low_ = {std::min(low_.x, c.x - r), std::min(low_.y, c.y - r)};
         high_ = {std::max(high_.x, c.x + r), std::max(high_.y, c.y + r)};
         int y0 = std::max(int((c.y - r) / kStepPx), 0), y1 = std::min(int((c.y + r) / kStepPx) + 1, rows_ - 1);
@@ -42,6 +41,7 @@ private:
             for (int x = x0; x <= x1; ++x)
                 if (length(Vec2{x * kStepPx, y * kStepPx} - c) <= r) cells_[static_cast<size_t>(y) * columns_ + x] = 1;
     }
+    float r;
     int columns_, rows_;
     std::vector<char> cells_;
     Vec2 low_{1e9f, 1e9f}, high_{-1e9f, -1e9f};
@@ -51,10 +51,10 @@ private:
 std::vector<std::pair<size_t, std::vector<Stroke>>> eraseInk(const Camera& camera,
                                                              const std::vector<Stroke>& strokes,
                                                              const std::vector<Face>& faces,
-                                                             const std::vector<Vec2>& path) {
+                                                             const std::vector<Vec2>& path, float radius) {
     std::vector<std::pair<size_t, std::vector<Stroke>>> changes;
     if (path.empty()) return changes;
-    Mask mask(camera.width(), camera.height(), path);
+    Mask mask(camera.width(), camera.height(), path, radius);
     auto screen = [&](Vec3 p) {
         Vec3 s = camera.project(p);
         return Vec2{s.x, s.y};

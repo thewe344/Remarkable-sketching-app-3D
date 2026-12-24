@@ -89,7 +89,8 @@ void StrokeBuilder::shiftDepth(const Camera& camera, float start, float end) {
             along += length(p.position - previous);
             previous = p.position;
             float t = total > 0 ? along / total : 0;
-            p.position = p.position + camera.forward() * (start + (end - start) * t);
+            Vec3 at = camera.project(p.position);
+            p.position = camera.unproject({at.x, at.y}, at.z + start + (end - start) * t);
         }
     }
 }

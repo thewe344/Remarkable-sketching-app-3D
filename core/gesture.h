@@ -6,7 +6,7 @@
 #include "core/session.h"
 
 // Finger control of the view: one finger turns it, two move it and pinch to zoom, and a
-// two-finger tap undoes. Times are in microseconds.
+// two-finger tap undoes, a three-finger tap redoes. Times are in microseconds.
 class TouchGesture {
 public:
     explicit TouchGesture(Session& session) : session_(session) {}

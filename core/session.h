@@ -5,6 +5,8 @@
 
 #include "core/camera.h"
 #include "core/document.h"
+#include "core/eraser.h"
+#include "core/selection.h"
 
 // The interaction, independent of platform: feed it pen and view input in pixels,
 // call tick() while animating(), and draw it with SceneRenderer.
@@ -12,8 +14,13 @@ class Session {
 public:
     // Guide: the next pen line makes a new guide. Draw: ink. Erase: rubs ink out, or a tap
     // removes a shape. Fill: a tap fills a closed line or sets a shape's grey, and a line
-    // fills what it goes round. Extrude: pulls a line out into a solid or a wall.
-    enum class Mode { Guide, Draw, Erase, Fill, Extrude };
+    // fills what it goes round. Extrude: pulls a line out into a solid or a wall. Select: a
+    // tap or a loop picks things, which can then be dragged about, turned and resized.
+    enum class Mode { Guide, Draw, Erase, Fill, Extrude, Select };
+
+    struct Look {
+        bool perspective = false, depthCue = true, light = true, grid = false;
+    };
 
     Session(int width, int height) : camera_(width, height) {}
 
@@ -33,6 +40,7 @@ public:
     void pan(Vec2 deltaPixels);
     void zoomAt(float factor, Vec2 pixel);
     void resetView();
+    void fitView();  // brings the whole sketch, or the selection, onto the screen
     // Squares up a view that is within a few degrees of a front, side, top or back view.
     void snapView();
     // To the side of the sketch that lies in this direction on the screen (x right, y up).
@@ -45,26 +53,57 @@ public:
     void cancelGuide();  // back to drawing
     void setMode(Mode mode);
     void setBrush(Brush brush) { brush_ = brush; }
-    void setBrushSize(int size) { brushSize_ = size; }  // index into kBrushSizes
+    void setBrushSize(int size) { brushSizes_[int(brush_)] = size; }  // of this brush; index into kBrushSizes
+    void setEraserSize(int size) { eraserSize_ = size; }  // index into kEraserRadii
+    void toggleEraseWhole() { eraseWhole_ = !eraseWhole_; }  // takes away every line it touches
     void setTone(int tone) { tone_ = tone; }
     void toggleMirror();      // new ink and shapes appear on both sides of x = 0
-    void toggleDepthCue();    // ink fades with distance
-    void toggleLight();       // shapes are shaded by a light
+    // Perspective: far things look smaller. Depth cue: ink fades with distance. Light:
+    // shapes are shaded. Grid: dots to draw on, on the floor, or facing a straight view.
+    void setLook(Look look);
     void toggleSnap();        // straight ink is made exact and attaches to other ink
     void toggleGuideVisible();  // a hidden guide takes no ink
     void undo();
     void redo();
+
+    // What the Select mode has picked, and what can be done with it.
+    const Selection& selection() const { return selection_; }
+    void tapSelect(Vec2 pixel);  // adds or removes what is there
+    void selectAll();
+    void clearSelection();
+    void deleteSelection();
+    void copySelection();     // selects the copy, a little to the side
+    void turnSelection();     // a quarter, in the plane that faces the viewer most
+    void flipSelection();     // left to right
+    // The selection's frame on the screen, with the places of its handles.
+    struct Box {
+        Vec2 low, high, resize, rotate;
+    };
+    const std::optional<Box>& selectionBox() const { return box_; }
+    // The change being made by dragging, not yet in the document.
+    const std::optional<Transform>& liveTransform() const { return transform_; }
+    const std::vector<Vec2>& lasso() const { return lasso_; }
 
     bool animating() const { return animating_; }
     void tick(float seconds);
 
     Mode mode() const { return mode_; }
     Brush brush() const { return brush_; }
-    int brushSize() const { return brushSize_; }
+    int brushSize() const { return brushSizes_[int(brush_)]; }
+    int brushSize(Brush brush) const { return brushSizes_[int(brush)]; }
+    int eraserSize() const { return eraserSize_; }
+    float eraserRadius() const { return kEraserRadii[penEraser_ && mode_ != Mode::Erase ? 1 : eraserSize_]; }
+    bool eraseWhole() const { return eraseWhole_; }
     int tone() const { return tone_; }
     bool mirror() const { return mirror_; }
-    bool depthCue() const { return depthCue_; }
-    bool light() const { return light_; }
+    const Look& look() const { return look_; }
+    // The grid, on the floor that the sketch stands on: its plane as a face, and the distance between its dots. Nothing if it is off.
+    struct Grid {
+        Vec3 centre, right, down;
+        float step;
+        static constexpr int kHalf = 20;  // steps from the centre to each side
+    };
+    std::optional<Grid> grid() const;
     bool snap() const { return snap_; }
     // Why the last pen action did nothing, or empty.
     const char* note() const { return note_; }
@@ -100,6 +139,13 @@ private:
     void fill();
     void startPull(Vec2 pixel);
     void finishPull();
+    void updateBox();
+    void startSelecting(Vec2 pixel);
+    void dragSelection(Vec2 pixel);
+    void finishSelecting();
+    void applyToSelection(const Transform& transform);
+    Vec3 selectionCentre() const;
+    Camera fitted(Camera camera, bool selectionOnly) const;
     void addWithMirror(std::vector<Stroke> strokes, std::vector<Shape> shapes);
     const ExtrudedGuide* activeGuide() const;
 
@@ -108,10 +154,14 @@ private:
     Mode mode_ = Mode::Draw;
     Mode action_ = Mode::Draw;  // of the pen line in progress
     Brush brush_ = Brush::Pen;
-    int brushSize_ = 1, tone_ = 0;
-    bool mirror_ = false, depthCue_ = true, light_ = true, snap_ = true;
+    int brushSizes_[kBrushes] = {1, 1, 1, 1, 1, 1};
+    int tone_ = 0, eraserSize_ = 1;
+    bool eraseWhole_ = false, penEraser_ = false;
+    bool mirror_ = false, snap_ = true;
+    Look look_;
     const char* note_ = "";
     float near_ = 0, far_ = 0;
+    float floor_ = 0;  // the lowest height in the sketch
     bool guideVisible_ = true;
     bool penDown_ = false;
     StrokeBuilder builder_;
@@ -128,7 +178,15 @@ private:
     uint64_t snapPointsOf_ = ~uint64_t{0};  // the document's change count they are for
     std::optional<Shape> pull_;
     Stroke pullInk_;     // looks of the ink it was pulled from
-    Vec3 pullDirection_;
+    Vec3 pullDirection_, pullFrom_;
+
+    Selection selection_;
+    std::optional<Box> box_;
+    std::optional<Transform> transform_;
+    std::vector<Vec2> lasso_;
+    enum class Grip { None, Lasso, Move, Resize, Rotate } grip_ = Grip::None;
+    float gripDepth_ = 0;
+    std::vector<Vec3> gripPoints_, otherPoints_;  // corners in and outside the selection
 
     bool animating_ = false;
     float animationTime_ = 0;

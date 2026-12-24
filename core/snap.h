@@ -19,6 +19,7 @@ struct SnapScene {
     const std::vector<Vec3>& points;   // snapPoints() of all strokes
     Vec3 start;                        // where the pen touched down
     std::optional<Vec3> plane;         // normal of the surface it touched down on
+    float grid = 0;                    // corners that attach to nothing go to multiples of this
 };
 
 // Lays straight lines, given by their corners on the screen, into space. Corners go to

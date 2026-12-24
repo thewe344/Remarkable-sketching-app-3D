@@ -47,6 +47,11 @@ void Session::open(Document document, const Camera& camera) {
     snapPointsOf_ = ~uint64_t{0};
     marks_.clear();
     camera_ = camera;
+    camera_.setPerspective(look_.perspective);
+    selection_ = {};
+    transform_.reset();
+    lasso_.clear();
+    grip_ = Grip::None;
     mode_ = Mode::Draw;
     guideVisible_ = true;
     penDown_ = animating_ = false;
@@ -64,10 +69,11 @@ const ExtrudedGuide* Session::activeGuide() const {
 
 void Session::changed() {
     ++revision_;
-    near_ = 1e9f, far_ = -1e9f;
+    near_ = floor_ = 1e9f, far_ = -1e9f;
     auto include = [&](Vec3 p) {
         float depth = camera_.project(p).z;
         near_ = std::min(near_, depth);
+        floor_ = std::min(floor_, p.y);
         far_ = std::max(far_, depth);
     };
     for (const Stroke& s : document_.strokes()) {
@@ -76,7 +82,8 @@ void Session::changed() {
     }
     for (const Shape& s : document_.shapes())
         for (Vec3 p : s.outline) include(p), include(p + s.extrusion);
-    if (near_ > far_) near_ = far_ = 0;
+    if (near_ > far_) near_ = far_ = floor_ = 0;
+    updateBox();
 }
 
 void Session::penDown(Vec2 pixel, float pressure, bool eraser) {
@@ -85,6 +92,7 @@ void Session::penDown(Vec2 pixel, float pressure, bool eraser) {
     penDown_ = true;
     corrected_ = false;
     note_ = "";
+    penEraser_ = eraser;
     action_ = eraser ? Mode::Erase : mode_;
     penStart_ = penLast_ = pixel;
     penPath_.assign(1, pixel);
@@ -94,14 +102,23 @@ void Session::penDown(Vec2 pixel, float pressure, bool eraser) {
     auto face = hitFaces(faces_, camera_.ray(pixel));
     wall_.reset();
     marks_.clear();
+    if (action_ == Mode::Select) {
+        startSelecting(pixel);
+        return;
+    }
     if (snap_ && action_ != Mode::Erase) {
         updateSnapPoints();
         markSnap(pixel);
         // Inside a closed line, ink goes on it, as if it were filled.
         if (action_ == Mode::Draw && !startDepth_ && !activeGuide())
             wall_ = enclosingFace(camera_, document_.strokes(), faces_, pixel);
-        if (wall_) face = hitFaces({*wall_}, camera_.ray(pixel));
     }
+    if (auto g = grid(); g && !wall_ && !face && !startDepth_ && !activeGuide() &&
+                         (action_ == Mode::Draw || action_ == Mode::Fill)) {
+        Vec3 a = g->right * (Grid::kHalf * g->step), b = g->down * (Grid::kHalf * g->step), c = g->centre;
+        wall_ = Face{{c - a - b, c + a - b, c + a + b, c - a + b}, cross(g->down, g->right), 0};
+    }
+    if (wall_) face = hitFaces({*wall_}, camera_.ray(pixel));
     sheetDepth_ = startDepth_ ? *startDepth_ : face ? face->distance : 0;
     switch (action_) {
         case Mode::Guide: guideLine_.assign(1, pixel); break;
@@ -109,6 +126,7 @@ void Session::penDown(Vec2 pixel, float pressure, bool eraser) {
         case Mode::Extrude: startPull(pixel); break;
         case Mode::Draw:
         case Mode::Fill: startLine({pixel}); break;
+        case Mode::Select: break;
     }
 }
 
@@ -118,7 +136,7 @@ void Session::startLine(const std::vector<Vec2>& path) {
     std::vector<Face> surfaces = faces_;
     if (wall_) surfaces.push_back(*wall_);
     builder_.prepare(filling ? Brush::Fineliner : brush_,
-                     (filling ? 1.0f : kBrushSizes[brushSize_]) / camera_.scale(), std::move(surfaces));
+                     (filling ? 1.0f : kBrushSizes[brushSize()]) / camera_.scaleAt(sheetDepth_), std::move(surfaces));
     builder_.begin(camera_, activeGuide(), path[0], pressure_, sheetDepth_);
     for (size_t i = 1; i < path.size(); ++i) builder_.move(camera_, activeGuide(), path[i], pressure_);
 }
@@ -135,19 +153,21 @@ void Session::penMove(Vec2 pixel, float pressure) {
         case Mode::Fill: builder_.move(camera_, activeGuide(), pixel, pressure); break;
         case Mode::Guide: guideLine_ = penPath_; break;
         case Mode::Erase: eraserPath_ = penPath_; break;
+        case Mode::Select: dragSelection(pixel); break;
         case Mode::Extrude: {
             if (!pull_) break;
-            Vec2 along{dot(pullDirection_, camera_.right()) * camera_.scale(),
-                       -dot(pullDirection_, camera_.up()) * camera_.scale()};
-            float far = dot(pixel - penStart_, along) / dot(along, along);
+            float far = camera_.distanceAlong(pullFrom_, pullDirection_, pixel);
             if (snap_) {
                 // As far as something that is there already.
-                float reach = kPullSnapPx / length(along), best = reach, wanted = far;
+                float reach = kPullSnapPx / length(camera_.slope(pullFrom_, pullDirection_)), best = reach,
+                      wanted = far;
                 for (Vec3 p : snapPoints_) {
                     float there = dot(p - pull_->outline[0], pullDirection_);
                     if (std::abs(there) > reach && std::abs(there - wanted) < best)
                         best = std::abs(there - wanted), far = there;
                 }
+                auto g = grid();
+                if (g && far == wanted) far = std::round(far / g->step) * g->step;
             }
             pull_->extrusion = pullDirection_ * far;
             changed();
@@ -159,26 +179,33 @@ void Session::penMove(Vec2 pixel, float pressure) {
 void Session::penUp() {
     if (!penDown_) return;
     penDown_ = false;
+    if (!marks_.empty()) {
+        marks_.clear();
+        changed();
+    }
     switch (action_) {
         case Mode::Guide: finishGuide(); break;
         case Mode::Extrude: finishPull(); break;
         case Mode::Fill: fill(); break;
+        case Mode::Select: finishSelecting(); break;
         case Mode::Erase: {
             std::vector<Vec2> path = std::exchange(eraserPath_, {});
-            auto left = eraseInk(camera_, document_.strokes(), faces_, path);
+            auto left = eraseInk(camera_, document_.strokes(), faces_, path, eraserRadius());
+            if (eraseWhole_)
+                for (auto& change : left) change.second.clear();
+            if (!left.empty()) selection_ = {};
             if (!left.empty()) {
                 document_.replaceStrokes(std::move(left));
             } else if (pathLength(path) < kTapPx) {
-                if (auto hit = hitFaces(faces_, camera_.ray(path[0]))) document_.removeShape(faces_[hit->face].shape);
+                if (auto hit = hitFaces(faces_, camera_.ray(path[0]))) {
+                    selection_ = {};
+                    document_.removeShape(faces_[hit->face].shape);
+                }
             }
             changed();
             break;
         }
         case Mode::Draw: {
-            if (!marks_.empty()) {
-                marks_.clear();
-                changed();
-            }
             if (snap_ && snapInk()) break;
             if (builder_.isFlat()) joinInk();
             size_t pieces = builder_.pieces().size();
@@ -240,7 +267,7 @@ void Session::fill() {
         });
         auto outline = makeOutline(positions(line), true);
         if (outline) addWithMirror({}, {{std::move(*outline), {}, true, tone_}});
-        else note_ = "THAT AREA IS NOT FLAT. FILL A FLAT ONE.";
+        else note_ = "That area is not flat. Fill a flat one.";
         return;
     }
     auto around = enclosingStroke(camera_, document_.strokes(), faces_, penStart_);
@@ -258,12 +285,12 @@ void Session::fill() {
     if (around && (!hit || around->area < 0.9f * faceArea)) {
         auto outline = makeOutline(positions(document_.strokes()[around->stroke]), true);
         if (outline) addWithMirror({}, {{std::move(*outline), {}, true, tone_}});
-        else note_ = "THAT SHAPE IS NOT FLAT. FILL A FLAT ONE.";
+        else note_ = "That shape is not flat. Fill a flat one.";
     } else if (hit) {
         document_.setTone(faces_[hit->face].shape, tone_);
         changed();
     } else {
-        note_ = "TAP INSIDE A CLOSED LINE, OR DRAW ROUND THE AREA.";
+        note_ = "Tap inside a closed line, or draw round the area.";
     }
 }
 
@@ -271,7 +298,7 @@ void Session::startPull(Vec2 pixel) {
     pull_.reset();
     auto picked = pickStroke(camera_, document_.strokes(), faces_, pixel);
     if (!picked) {
-        note_ = "START ON THE LINE THAT YOU WANT TO PULL OUT.";
+        note_ = "Start on the line that you want to pull out.";
         return;
     }
     const Stroke& stroke = document_.strokes()[*picked];
@@ -279,7 +306,7 @@ void Session::startPull(Vec2 pixel) {
     bool closed = isClosed(line);
     auto outline = makeOutline(line, closed);
     if (!outline) {
-        note_ = "THAT LINE CANNOT BE PULLED OUT.";
+        note_ = "That line cannot be pulled out.";
         return;
     }
     // Straight out of the shape, or of the sheet that an open line was drawn on.
@@ -287,9 +314,10 @@ void Session::startPull(Vec2 pixel) {
     if (closed) direction = outlineNormal(*outline);
     else for (const StrokePoint& p : stroke.points) direction = direction + p.normal;
     direction = normalize(direction);
-    float visible = std::hypot(dot(direction, camera_.right()), dot(direction, camera_.up()));
+    pullFrom_ = camera_.unproject(pixel, sheetDepth_);
+    float visible = length(camera_.slope(pullFrom_, direction)) / camera_.scaleAt(sheetDepth_);
     if (visible < kMinPullSlope) {
-        note_ = "TURN THE VIEW TO THE SIDE FIRST, THEN PULL.";
+        note_ = "Turn the view to the side first, then pull.";
         return;
     }
     pullDirection_ = direction;
@@ -342,6 +370,7 @@ void Session::updateSnapPoints() {
 void Session::markSnap(Vec2 pixel) {
     if (!snap_) return;
     for (Vec3 p : snapPoints_) {
+        if (!camera_.inFront(p)) continue;
         Vec3 at = camera_.project(p);
         if (length(Vec2{at.x, at.y} - pixel) > kSnapReachPx / 2 || isHidden(camera_, faces_, p)) continue;
         bool known = std::any_of(marks_.begin(), marks_.end(), [&](Vec3 m) {
@@ -380,7 +409,9 @@ bool Session::snapInk() {
 
     auto face = hitFaces(wall_ ? std::vector<Face>{*wall_} : faces_, camera_.ray(penStart_));
     Ray ray = camera_.ray(penStart_);
-    SnapScene scene{camera_, document_.strokes(), faces_, snapPoints_, ray.origin + ray.dir * sheetDepth_, {}};
+    auto g = grid();
+    SnapScene scene{camera_, document_.strokes(), faces_, snapPoints_, ray.origin + ray.dir * sheetDepth_, {},
+                    g ? g->step : 0};
     if (face && !startDepth_) scene.plane = face->normal;
     std::vector<Vec3> corners = snapCorners(scene, figure->points);
 
@@ -442,7 +473,7 @@ void Session::finishGuide() {
 
     ExtrudedGuide guide;
     for (Vec2 p : simplifyPolyline(line, kGuideTolerancePx))
-        guide.profile.push_back(camera_.toViewPlane(p));
+        guide.profile.push_back(camera_.toViewPlane(p) * (camera_.scale() / camera_.scaleAt(sheetDepth_)));
     guide.u = camera_.right();
     guide.v = camera_.up();
     guide.axis = camera_.forward();
@@ -545,27 +576,56 @@ void Session::lookFrom(Vec3 eye) {
 
     Camera after = camera_;
     after.setAngles(to.yaw, to.pitch);
-    Vec3 low{1e9f, 1e9f, 1e9f}, high{-1e9f, -1e9f, -1e9f};  // on the screen
-    auto include = [&](Vec3 p) {
-        Vec3 q = after.project(p);
-        low = {std::min(low.x, q.x), std::min(low.y, q.y), std::min(low.z, q.z)};
-        high = {std::max(high.x, q.x), std::max(high.y, q.y), std::max(high.z, q.z)};
-    };
-    for (const Stroke& s : document_.strokes())
-        for (const StrokePoint& p : s.points) include(p.position);
-    for (const Shape& s : document_.shapes())
-        for (Vec3 p : s.outline) include(p), include(p + s.extrusion);
+    after = fitted(after, false);
+    animateTo(to, after.target(), after.scale());
+}
+
+// The camera moved and zoomed out so that everything is on the screen, or the same one if
+// it is already. For a selection, or if everything would be small, it also zooms in.
+Camera Session::fitted(Camera after, bool tight) const {
+    constexpr float kFill = 0.85f;
     float width = static_cast<float>(camera_.width()), height = static_cast<float>(camera_.height());
-    Vec3 target = camera_.target();
-    float scale = camera_.scale();
-    if (low.x <= high.x && (low.x < 0 || low.y < 0 || high.x > width || high.y > height)) {
-        target = target + after.right() * (((low.x + high.x) / 2 - width / 2) / scale) -
-                 after.up() * (((low.y + high.y) / 2 - height / 2) / scale);
-        constexpr float kFill = 0.85f;
-        scale *= std::min({1.0f, kFill * width / std::max(high.x - low.x, 1.0f),
-                           kFill * height / std::max(high.y - low.y, 1.0f)});
+    bool some = tight && !selection_.empty();
+    // In perspective, moving and zooming change the shape of the picture, so do it again.
+    for (int round = 0; round < (camera_.perspective() ? 8 : 1); ++round) {
+        Vec3 low{1e9f, 1e9f, 1e9f}, high{-1e9f, -1e9f, -1e9f};  // on the screen
+        bool behind = false;
+        auto include = [&](Vec3 p) {
+            Vec3 q = after.project(p);
+            behind = behind || !after.inFront(p);
+            low = {std::min(low.x, q.x), std::min(low.y, q.y), std::min(low.z, q.z)};
+            high = {std::max(high.x, q.x), std::max(high.y, q.y), std::max(high.z, q.z)};
+        };
+        for (size_t i = 0; i < document_.strokes().size(); ++i)
+            if (!some || selection_.hasStroke(i))
+                for (const StrokePoint& p : document_.strokes()[i].points) include(p.position);
+        for (size_t i = 0; i < document_.shapes().size(); ++i)
+            if (!some || selection_.hasShape(i))
+                for (Vec3 p : document_.shapes()[i].outline) include(p), include(p + document_.shapes()[i].extrusion);
+        if (low.x > high.x) return after;
+        bool outside = behind || low.x < 0 || low.y < 0 || high.x > width || high.y > height;
+        if (!tight && !outside) return after;
+        if (behind) {
+            after.setScale(after.scale() * 0.5f);
+            continue;
+        }
+        if (tight && round == 0) after.setTarget(after.target() + after.forward() * ((low.z + high.z) / 2));
+        after.pan({width / 2 - (low.x + high.x) / 2, height / 2 - (low.y + high.y) / 2});
+        float fit = std::min(kFill * width / std::max(high.x - low.x, 1.0f),
+                             kFill * height / std::max(high.y - low.y, 1.0f));
+        after.setScale(after.scale() * (tight ? fit : std::min(fit, 1.0f)));
     }
-    animateTo(to, target, scale);
+    return after;
+}
+
+void Session::fitView() {
+    if (penDown_ || animating_) return;
+    if (document_.strokes().empty() && document_.shapes().empty()) {
+        resetView();
+        return;
+    }
+    Camera to = fitted(camera_, true);
+    animateTo({camera_.yaw(), camera_.pitch()}, to.target(), to.scale());
 }
 
 void Session::toggleSnap() {
@@ -574,6 +634,7 @@ void Session::toggleSnap() {
 
 void Session::setMode(Mode mode) {
     if (penDown_) return;
+    if (mode != Mode::Select && !selection_.empty()) clearSelection();
     mode_ = mode;
     note_ = "";
 }
@@ -584,16 +645,27 @@ void Session::toggleMirror() {
     changed();
 }
 
-void Session::toggleDepthCue() {
+void Session::setLook(Look look) {
     if (penDown_) return;
-    depthCue_ = !depthCue_;
+    look_ = look;
+    camera_.setPerspective(look.perspective);
     changed();
 }
 
-void Session::toggleLight() {
-    if (penDown_) return;
-    light_ = !light_;
-    changed();
+std::optional<Session::Grid> Session::grid() const {
+    if (!look_.grid) return std::nullopt;
+    Grid g;
+    g.step = 0.1f;
+    while (g.step * camera_.scale() > 110) g.step /= 2;
+    while (g.step * camera_.scale() < 22) g.step *= 2;
+    Vec3 eye = camera_.eye();
+    // The floor, unless the view is level; then the upright plane that faces it most.
+    if (std::abs(eye.y) > 0.1f) g.right = {1, 0, 0}, g.down = {0, 0, 1}, g.centre = {0, floor_, 0};
+    else if (std::abs(eye.x) > std::abs(eye.z)) g.right = {0, 0, 1}, g.down = {0, 1, 0};
+    else g.right = {1, 0, 0}, g.down = {0, 1, 0};
+    float major = 5 * g.step;
+    for (Vec3 axis : {g.right, g.down}) g.centre = g.centre + axis * (std::round(dot(camera_.target(), axis) / major) * major);
+    return g;
 }
 
 void Session::newGuide() { setMode(Mode::Guide); }
@@ -607,11 +679,16 @@ void Session::toggleGuideVisible() {
 }
 
 void Session::undo() {
+    size_t strokes = document_.strokes().size(), shapes = document_.shapes().size();
     if (penDown_ || !document_.undo()) return;
+    // A change that only moved things leaves them selected.
+    if (strokes != document_.strokes().size() || shapes != document_.shapes().size()) selection_ = {};
     changed();
 }
 
 void Session::redo() {
+    size_t strokes = document_.strokes().size(), shapes = document_.shapes().size();
     if (penDown_ || !document_.redo()) return;
+    if (strokes != document_.strokes().size() || shapes != document_.shapes().size()) selection_ = {};
     changed();
 }

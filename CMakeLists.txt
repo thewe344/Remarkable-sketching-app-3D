@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(orbiline VERSION 0.6 LANGUAGES CXX)
+project(orbiline VERSION 0.7 LANGUAGES CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release)
@@ -15,14 +15,15 @@ option(ORBILINE_TESTS "Build the unit tests" ON)
 add_compile_options(-Wall -Wextra)
 
 add_library(orbiline_core STATIC
-  core/camera.cpp core/guide.cpp core/stroke.cpp core/document.cpp core/session.cpp
+  core/camera.cpp core/guide.cpp core/stroke.cpp core/document.cpp core/session.cpp core/session_select.cpp core/selection.cpp
   core/anchor.cpp core/correct.cpp core/eraser.cpp core/shape.cpp core/snap.cpp core/file.cpp core/gesture.cpp)
 target_include_directories(orbiline_core PUBLIC ${CMAKE_SOURCE_DIR})
 
-add_library(orbiline_render STATIC render/canvas.cpp render/text.cpp render/brush.cpp render/scene_renderer.cpp)
+add_library(orbiline_render STATIC render/canvas.cpp render/text.cpp render/font_data.cpp render/icon.cpp render/brush.cpp
+  render/export.cpp render/scene_renderer.cpp)
 target_link_libraries(orbiline_render PUBLIC orbiline_core)
 
-add_library(orbiline_app STATIC app/app.cpp app/library.cpp app/view_cube.cpp)
+add_library(orbiline_app STATIC app/app.cpp app/library.cpp app/help.cpp app/view_cube.cpp)
 target_link_libraries(orbiline_app PUBLIC orbiline_render)
 
 if(ORBILINE_DESKTOP)

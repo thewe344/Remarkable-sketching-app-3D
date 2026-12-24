@@ -5,6 +5,10 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
+
+#include "render/export.h"
 
 namespace {
 constexpr char kNameFormat[] = "sketch-%04d.orbl";
@@ -40,6 +44,7 @@ int highestNumber(const std::string& directory) {
 
 Library::Library(std::string directory) : directory_(std::move(directory)) {
     makeDirectories(directory_ + "/deleted");
+    makeDirectories(directory_ + "/exports");
 }
 
 std::vector<Library::Entry> Library::list() const {
@@ -70,3 +75,17 @@ bool Library::remove(const std::string& path) const {
     std::string name = path.substr(path.rfind('/') + 1);
     return std::rename(path.c_str(), (directory_ + "/deleted/" + name).c_str()) == 0;
 }
+
+bool Library::restore(const std::string& path) const {
+    std::string name = path.substr(path.rfind('/') + 1);
+    return std::rename((directory_ + "/deleted/" + name).c_str(), path.c_str()) == 0;
+}
+
+std::string Library::duplicate(const std::string& path) const {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return {};
+    std::string data{std::istreambuf_iterator<char>(in), {}}, copy = newPath();
+    return writeFile(copy, data) ? copy : std::string{};
+}
+
+int Library::number(const std::string& path) { return numberOf(path.substr(path.rfind('/') + 1)); }

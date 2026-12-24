@@ -76,6 +76,14 @@ void Canvas::fill(Rect r, bool black) {
     markDirty(r);
 }
 
+void Canvas::roundRect(Rect r, int radius, bool black) {
+    for (int y = r.y0; y < r.y1; ++y) {
+        int in = std::max(std::max(r.y0 + radius - y, y - (r.y1 - 1 - radius)), 0);
+        int cut = radius - static_cast<int>(std::lround(std::sqrt(static_cast<float>(radius * radius - in * in))));
+        fill({r.x0 + cut, y, r.x1 - cut, y + 1}, black);
+    }
+}
+
 Rect Canvas::takeDirty() { return std::exchange(dirty_, {}); }
 
 void Canvas::square(Vec2 c, int size) {

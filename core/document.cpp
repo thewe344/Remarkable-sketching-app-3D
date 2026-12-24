@@ -67,19 +67,29 @@ void Document::replaceStrokes(std::vector<std::pair<size_t, std::vector<Stroke>>
     apply(std::move(edit));
 }
 
-void Document::removeShape(size_t index) {
+void Document::remove(const std::vector<size_t>& strokes, const std::vector<size_t>& shapes) {
+    if (strokes.empty() && shapes.empty()) return;
     Edit edit;
-    edit.shapes.present = {index};
+    edit.strokes.present = strokes;
+    edit.shapes.present = shapes;
+    apply(std::move(edit));
+}
+
+void Document::change(std::vector<std::pair<size_t, Stroke>> strokes,
+                      std::vector<std::pair<size_t, Shape>> shapes) {
+    if (strokes.empty() && shapes.empty()) return;
+    Edit edit;
+    for (const auto& s : strokes) edit.strokes.present.push_back(s.first);
+    for (const auto& s : shapes) edit.shapes.present.push_back(s.first);
+    edit.strokes.absent = std::move(strokes);
+    edit.shapes.absent = std::move(shapes);
     apply(std::move(edit));
 }
 
 void Document::setTone(size_t index, int tone) {
     Shape changed = shapes_[index];
     changed.tone = tone;
-    Edit edit;
-    edit.shapes.present = {index};
-    edit.shapes.absent.push_back({index, std::move(changed)});
-    apply(std::move(edit));
+    change({}, {{index, std::move(changed)}});
 }
 
 bool Document::step(std::vector<Edit>& from, std::vector<Edit>& to) {

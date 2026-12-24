@@ -28,11 +28,17 @@ public:
     void setGuide(ExtrudedGuide guide);
     // Puts other strokes, possibly none, in the place of some. In order of index.
     void replaceStrokes(std::vector<std::pair<size_t, std::vector<Stroke>>> changes);
-    void removeShape(size_t index);
+    void removeShape(size_t index) { remove({}, {index}); }
+    // Indices in ascending order.
+    void remove(const std::vector<size_t>& strokes, const std::vector<size_t>& shapes);
+    // New versions of what is at these indices, in ascending order.
+    void change(std::vector<std::pair<size_t, Stroke>> strokes, std::vector<std::pair<size_t, Shape>> shapes);
     void setTone(size_t shape, int tone);
 
     // Return false when there is nothing to do.
     bool undo();
+    bool canUndo() const { return !undo_.empty(); }
+    bool canRedo() const { return !redo_.empty(); }
     bool redo();
 
 private:

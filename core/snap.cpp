@@ -47,15 +47,19 @@ private:
     float depth(Vec3 p) const { return s_.camera.project(p).z; }
     float reach() const { return 1.3f * kSnapReachPx / s_.camera.scale(); }
     Vec3 atDepth(Vec2 pixel, float depth) const {
-        return s_.camera.ray(pixel).origin + s_.camera.forward() * depth;
+        return s_.camera.unproject(pixel, depth);
     }
     Vec3 onPlane(Vec2 pixel, Vec3 through, Vec3 normal) const {
         Ray ray = s_.camera.ray(pixel);
         return ray.origin + ray.dir * (dot(normal, through - ray.origin) / dot(normal, ray.dir));
     }
-    // An axis on the screen, in pixels per world unit.
-    Vec2 visible(Vec3 axis) const {
-        return {dot(axis, s_.camera.right()) * s_.camera.scale(), -dot(axis, s_.camera.up()) * s_.camera.scale()};
+    float toGrid(float value) const { return s_.grid > 0 ? std::round(value / s_.grid) * s_.grid : value; }
+    Vec3 toGrid(Vec3 p) const {
+        if (!(s_.grid > 0)) return p;
+        // Not out of the plane that the figure lies in, unless that has no name.
+        for (Vec3 axis : kAxes)
+            if (!s_.plane || std::abs(dot(axis, *s_.plane)) < 0.01f) p = p + axis * (toGrid(dot(p, axis)) - dot(p, axis));
+        return p;
     }
 
     std::vector<Anchor> anchorsAt(Vec2 pixel) const {
@@ -78,11 +82,11 @@ private:
     }
 
     // Axes that this side may follow, the likeliest first.
-    std::vector<Vec3> axesAlong(Vec2 side) const {
+    std::vector<Vec3> axesAlong(Vec2 side, Vec3 at) const {
         std::vector<std::pair<float, Vec3>> found;
         for (Vec3 axis : kAxes) {
             if (onPlane_ && std::abs(dot(axis, *s_.plane)) > 0.05f) continue;
-            Vec2 v = visible(axis);
+            Vec2 v = s_.camera.slope(at, axis);
             float shown = length(v) / s_.camera.scale(), len = length(side);
             if (shown < kMinVisible || len < 1) continue;
             float angle = std::asin(std::min(std::abs(cross(v, side)) / (length(v) * len), 1.0f));
@@ -118,21 +122,19 @@ private:
     }
 
     Vec3 defaultFor(Vec2 pixel) const {
-        return onPlane_ ? onPlane(pixel, s_.start, *s_.plane) : atDepth(pixel, depth(s_.start));
+        return toGrid(onPlane_ ? onPlane(pixel, s_.start, *s_.plane) : atDepth(pixel, depth(s_.start)));
     }
 
     Vec3 next(Vec3 at, size_t from, size_t to, float& score) const {
         std::optional<Vec3> along;
-        Vec2 here = screen(at);
-        for (Vec3 axis : axesAlong(c_[to] - c_[from])) {
-            Vec2 v = visible(axis);
-            Vec3 end = at + axis * (dot(c_[to] - here, v) / dot(v, v));
+        for (Vec3 axis : axesAlong(c_[to] - c_[from], at)) {
+            Vec3 end = at + axis * s_.camera.distanceAlong(at, axis, c_[to]);
             for (const Anchor& a : anchors_[to]) {
                 if (length(a.at - end) > reach()) continue;
                 score += a.corner ? 3 : 2.5f;
                 return a.corner ? a.at : at + axis * dot(a.at - at, axis);
             }
-            if (!along) along = end;
+            if (!along) along = end + axis * (toGrid(dot(end, axis)) - dot(end, axis));
         }
         // Something else under the end: a corner always, a line if there is no axis.
         const Anchor* other = nullptr;
@@ -147,14 +149,15 @@ private:
             score += 1;
             return *along;
         }
-        return onPlane_ ? onPlane(c_[to], at, *s_.plane) : atDepth(c_[to], depth(at));
+        return toGrid(onPlane_ ? onPlane(c_[to], at, *s_.plane) : atDepth(c_[to], depth(at)));
     }
 
     std::vector<Vec3> rectangle() {
         std::vector<Vec3> best;
         float bestScore = -1, bestDepth = 0;
-        for (Vec3 a : axesAlong((c_[1] - c_[0]) + (c_[2] - c_[3])))
-            for (Vec3 b : axesAlong((c_[2] - c_[1]) + (c_[3] - c_[0]))) {
+        Vec3 middle = atDepth((c_[0] + c_[1] + c_[2] + c_[3]) * 0.25f, depth(s_.start));
+        for (Vec3 a : axesAlong((c_[1] - c_[0]) + (c_[2] - c_[3]), middle))
+            for (Vec3 b : axesAlong((c_[2] - c_[1]) + (c_[3] - c_[0]), middle)) {
                 if (dot(a, b) > 0.5f) continue;
                 Vec3 normal = cross(a, b);
                 float facing = std::abs(dot(normal, s_.camera.eye()));
@@ -207,7 +210,8 @@ private:
         std::vector<Vec3> out;
         for (int i = 0; i < 4; ++i) {
             int m = sideA[i], n = sideB[i];
-            out.push_back(p + a * (weightA[m] > 0 ? fixedA[m] : drawnA[m]) + b * (weightB[n] > 0 ? fixedB[n] : drawnB[n]));
+            float alongA = toGrid(dot(p, a) + drawnA[m]) - dot(p, a), alongB = toGrid(dot(p, b) + drawnB[n]) - dot(p, b);
+            out.push_back(p + a * (weightA[m] > 0 ? fixedA[m] : alongA) + b * (weightB[n] > 0 ? fixedB[n] : alongB));
         }
         return out;
     }
