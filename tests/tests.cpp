@@ -448,6 +448,82 @@ void gestures() {
     CHECK(s.camera().yaw() < 0);
 }
 
+// Draws a circle of radius 250 px, then works on it from the side.
+void joiningInk() {
+    constexpr float R = 250;
+    for (float cx : {702.0f, 480.0f, 930.0f})
+        for (float cy : {936.0f, 700.0f})
+            for (float turn : {90.0f, -90.0f, 84.0f, 97.0f}) {
+                Session s(W, H);
+                float unit = s.camera().scale();
+                std::vector<Vec2> circle;
+                for (int i = 0; i <= 90; ++i)  // begun at an arbitrary place
+                    circle.push_back({cx + R * std::cos(1 + i * kPi / 45), cy + R * std::sin(1 + i * kPi / 45)});
+                drag(s, circle);
+                auto world = [&](float x, float y) { return Vec3{(x - W / 2.0f) / unit, (H / 2.0f - y) / unit, 0}; };
+                auto screen = [&](Vec3 p) {
+                    Vec3 q = s.camera().project(p);
+                    return Vec2{q.x, q.y};
+                };
+                Vec3 top = world(cx, cy - R), bottom = world(cx, cy + R);
+                s.orbit({-turn / 180 * W, 0});
+
+                // Out from the top and the bottom, begun a little inaccurately.
+                for (Vec3 from : {top, bottom})
+                    for (Vec2 slip : {Vec2{0, 0}, Vec2{6, -9}, Vec2{-5, 12}}) {
+                        Vec2 a = screen(from) + slip;
+                        drag(s, {a, a + Vec2{150, 0}, a + Vec2{300, 0}});
+                        const Stroke& line = s.document().strokes().back();
+                        CHECK(near(line.points.front().position, from, 40 / unit));
+                        CHECK(near(line.points.back().position,
+                                   from + (s.camera().right() * (300 / unit)), 40 / unit));
+                        s.undo();
+                        // The other way round: the line ends on the circle.
+                        drag(s, {a + Vec2{300, 0}, a + Vec2{150, 0}, a});
+                        CHECK(near(s.document().strokes().back().points.back().position, from, 40 / unit));
+                        s.undo();
+                    }
+
+                // A line between two points at different depths joins both.
+                Vec2 a = screen(top);
+                drag(s, {a, a + Vec2{150, 0}, a + Vec2{300, 0}});
+                Vec3 far = s.document().strokes().back().points.back().position;
+                s.orbit({turn / 180 * W + 200, 90});
+                drag(s, {screen(bottom), (screen(bottom) + screen(far)) * 0.5f, screen(far)});
+                const Stroke& joint = s.document().strokes().back();
+                CHECK(near(joint.points.front().position, bottom, 60 / unit));
+                CHECK(near(joint.points.back().position, far, 20 / unit));
+            }
+
+    // Depth is all that changes, so what is on the screen stays right.
+    Session s(W, H);
+    drag(s, {{300, 500}, {500, 500}});
+    s.orbit({500, 200});
+    Canvas canvas(W, H), fresh(W, H);
+    SceneRenderer renderer;
+    Vec3 end = s.camera().project(s.document().strokes()[0].points.back().position);
+    s.penDown({end.x + 300, end.y + 200}, 0.5f);
+    s.penMove({end.x, end.y}, 0.5f);
+    renderer.update(s, canvas);
+    s.penUp();
+    renderer.update(s, canvas);
+    SceneRenderer().update(s, fresh);
+    auto a = pixels(canvas), b = pixels(fresh);
+    size_t different = 0;
+    for (size_t i = 0; i < a.size(); ++i) different += a[i] != b[i];
+    CHECK(different < 20);  // rounding along the edges
+
+    // Letting go near a side view squares it up; elsewhere the view stays.
+    auto turnBy = [](float degrees) {
+        Session t(W, H);
+        t.orbit({-degrees / 180 * W, 0});
+        t.snapView();
+        return t.camera().yaw() * 180 / kPi;
+    };
+    CHECK(near(turnBy(84), 90, 0.01f) && near(turnBy(-97), -90, 0.01f) && near(turnBy(4), 0, 0.01f));
+    CHECK(near(turnBy(45), 45, 0.01f) && near(turnBy(78), 78, 0.01f));
+}
+
 struct TemporaryDirectory {
     std::string path = "/tmp/orbiline-test-XXXXXX";
     TemporaryDirectory() { CHECK(mkdtemp(&path[0])); }
@@ -629,6 +705,7 @@ int main() {
     undoRedo();
     canvasLines();
     incrementalDrawingMatchesFull();
+    joiningInk();
     gestures();
     files();
     application();

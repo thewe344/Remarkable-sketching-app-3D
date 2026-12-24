@@ -71,6 +71,7 @@ std::optional<Vec2> TouchGesture::release(int id, int64_t now) {
     if (!fingers_.empty()) return std::nullopt;
     bool tap = !moved_ && !ignored_ && now - started_ < kTapTime;
     size_t count = mostFingers_;
+    if (moved_ && !ignored_ && count == 1) session_.snapView();
     cancel();
     if (tap && count == 2) session_.undo();
     if (tap && count == 1) return at;

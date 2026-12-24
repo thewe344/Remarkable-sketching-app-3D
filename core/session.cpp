@@ -3,12 +3,19 @@
 #include <algorithm>
 #include <utility>
 
+#include "core/anchor.h"
+
 namespace {
 constexpr float kRevealAngle = radians(35.0f);
 constexpr float kAnimationSeconds = 0.35f;
 constexpr float kOrbitRadiansPerWidth = kPi;
 constexpr float kMinGuidePx = 24.0f;
 constexpr float kGuideTolerancePx = 0.75f;
+constexpr float kSnapAngle = radians(8.0f);
+// A line may end this near its start and still count as going somewhere else.
+constexpr float kMinJoinPx = 40.0f;
+// How straight a line must be to be slanted in depth: its length over its ends' distance.
+constexpr float kStraight = 1.15f;
 }  // namespace
 
 void Session::open(Document document, const Camera& camera) {
@@ -30,14 +37,17 @@ void Session::penDown(Vec2 pixel, float pressure) {
     // A stroke begun mid-turn would land somewhere the user has not seen yet.
     if (penDown_ || animating_) return;
     penDown_ = true;
+    penStart_ = penLast_ = pixel;
+    startDepth_ = inkDepth(camera_, document_.strokes(), pixel);
     if (mode_ == Mode::Guide)
         guideLine_.assign(1, pixel);
     else
-        builder_.begin(camera_, activeGuide(), pixel, pressure);
+        builder_.begin(camera_, activeGuide(), pixel, pressure, startDepth_.value_or(0));
 }
 
 void Session::penMove(Vec2 pixel, float pressure) {
     if (!penDown_) return;
+    penLast_ = pixel;
     if (mode_ == Mode::Draw)
         builder_.move(camera_, activeGuide(), pixel, pressure);
     else if (length(pixel - guideLine_.back()) >= 1.0f)
@@ -51,10 +61,30 @@ void Session::penUp() {
         finishGuide();
         return;
     }
+    if (builder_.isFlat()) joinInk();
     size_t pieces = builder_.pieces().size();
     std::vector<Stroke> strokes = builder_.finish();
     if (strokes.size() != pieces) ++revision_;  // erase the dropped pieces
     document_.addStrokes(std::move(strokes));
+}
+
+// Lets a flat stroke meet the ink that it ends on. This moves it only in depth, so the
+// picture does not change until the view does.
+void Session::joinInk() {
+    float across = length(penLast_ - penStart_);
+    if (builder_.pieces().empty() || (startDepth_ && across < kMinJoinPx)) return;
+    auto end = inkDepth(camera_, document_.strokes(), penLast_, startDepth_);
+    if (!end) return;
+    if (!startDepth_) {
+        builder_.shiftDepth(camera_, *end, *end);
+        return;
+    }
+    // Between two pieces of ink, only a line is slanted; a curve keeps its shape.
+    const auto& points = builder_.pieces()[0].points;
+    float total = 0;
+    for (size_t i = 1; i < points.size(); ++i)
+        total += length(points[i].position - points[i - 1].position) * camera_.scale();
+    if (total < kStraight * across) builder_.shiftDepth(camera_, 0, *end - *startDepth_);
 }
 
 void Session::finishGuide() {
@@ -70,7 +100,7 @@ void Session::finishGuide() {
     guide.u = camera_.right();
     guide.v = camera_.up();
     guide.axis = camera_.forward();
-    guide.origin = camera_.target();
+    guide.origin = camera_.target() + camera_.forward() * startDepth_.value_or(0);
     guide.halfDepth = 0.5f * std::max(camera_.width(), camera_.height()) / camera_.scale();
 
     from_ = {camera_.yaw(), camera_.pitch()};
@@ -122,6 +152,16 @@ void Session::resetView() {
     if (penDown_) return;
     animating_ = false;
     camera_.reset();
+    ++revision_;
+}
+
+void Session::snapView() {
+    if (penDown_ || animating_) return;
+    auto square = [](float angle) { return std::round(angle / (kPi / 2)) * (kPi / 2); };
+    float yaw = square(camera_.yaw()), pitch = square(camera_.pitch());
+    if (std::abs(camera_.yaw() - yaw) > kSnapAngle || std::abs(camera_.pitch() - pitch) > kSnapAngle)
+        return;
+    camera_.setAngles(yaw, pitch);
     ++revision_;
 }
 

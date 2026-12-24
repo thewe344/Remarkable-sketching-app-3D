@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "core/camera.h"
@@ -25,6 +26,8 @@ public:
     void pan(Vec2 deltaPixels);
     void zoomAt(float factor, Vec2 pixel);
     void resetView();
+    // Squares up a view that is within a few degrees of a front, side, top or back view.
+    void snapView();
     void newGuide();     // the next pen line makes a new guide
     void cancelGuide();  // back to drawing
     void toggleGuideVisible();  // a hidden guide takes no ink
@@ -49,6 +52,7 @@ public:
 
 private:
     void finishGuide();
+    void joinInk();
     const ExtrudedGuide* activeGuide() const;
 
     Camera camera_;
@@ -57,6 +61,8 @@ private:
     bool guideVisible_ = true;
     bool penDown_ = false;
     StrokeBuilder builder_;
+    Vec2 penStart_, penLast_;
+    std::optional<float> startDepth_;  // of the ink that the pen line began on
     std::vector<Vec2> guideLine_;  // pixels
 
     bool animating_ = false;

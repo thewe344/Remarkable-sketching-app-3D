@@ -76,7 +76,13 @@ On a reMarkable 2 with 3.27.3.0, the first version took 1.1 ms (median) per pen 
 ## Use
 
 The pen draws ink on a flat sheet that faces you. Turn the view and the sheet turns too,
-so new ink lands at the new angle, through the point at the middle of the screen.
+so new ink lands at the new angle.
+
+A line that starts or ends on ink joins it there in depth as well. To make a cylinder, draw
+a circle, turn to the side, and draw outwards from the top and the bottom of what now looks
+like a line. A straight line between two pieces of ink joins both. A line that touches no
+ink goes through the point at the middle of the screen. The view squares up by itself when
+you let go within 8 degrees of a front, side, top or back view.
 
 **Surface** stretches the next line you draw into a dotted surface, away from you, and
 turns the view 35 degrees to show it. Ink that starts on the dots follows the surface; ink

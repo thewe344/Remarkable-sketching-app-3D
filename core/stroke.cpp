@@ -11,8 +11,9 @@ constexpr float kMaxDepthSlope = 8.0f;
 }  // namespace
 
 void StrokeBuilder::begin(const Camera& camera, const ExtrudedGuide* guide, Vec2 pixel,
-                          float pressure) {
+                          float pressure, float sheetDepth) {
     pieces_.clear();
+    sheetDepth_ = sheetDepth;
     moved_ = false;
     sheetOnly_ = !guide || !guide->intersect(camera.ray(pixel));
     lastPixel_ = pixel;
@@ -41,7 +42,7 @@ void StrokeBuilder::sample(const Camera& camera, const ExtrudedGuide* guide, Vec
     std::optional<Hit> hit;
     if (!sheetOnly_) hit = guide->intersect(ray);
     bool onSheet = !hit;
-    if (onSheet) hit = Hit{ray.origin, camera.eye(), 0};
+    if (onSheet) hit = Hit{ray.origin + ray.dir * sheetDepth_, camera.eye(), sheetDepth_};
 
     float moved = length(pixel - lastPixel_) / camera.scale();
     bool connected = !pieces_.empty() && onSheet == onSheet_ &&
@@ -52,6 +53,22 @@ void StrokeBuilder::sample(const Camera& camera, const ExtrudedGuide* guide, Vec
     onSheet_ = onSheet;
     lastPixel_ = pixel;
     lastPressure_ = pressure;
+}
+
+void StrokeBuilder::shiftDepth(const Camera& camera, float start, float end) {
+    for (Stroke& stroke : pieces_) {
+        float total = 0;
+        for (size_t i = 1; i < stroke.points.size(); ++i)
+            total += length(stroke.points[i].position - stroke.points[i - 1].position);
+        float along = 0;
+        Vec3 previous = stroke.points[0].position;
+        for (StrokePoint& p : stroke.points) {
+            along += length(p.position - previous);
+            previous = p.position;
+            float t = total > 0 ? along / total : 0;
+            p.position = p.position + camera.forward() * (start + (end - start) * t);
+        }
+    }
 }
 
 std::vector<Stroke> StrokeBuilder::finish() {

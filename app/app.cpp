@@ -104,7 +104,7 @@ const char* App::hint() const {
     if (session_.mode() == Session::Mode::Guide) return "DRAW A LINE. IT IS STRETCHED INTO A SURFACE.";
     if (session_.document().guide() && session_.guideVisible())
         return "ON THE DOTS, INK FOLLOWS THE SURFACE. BESIDE THEM, IT IS FLAT.";
-    return "1 FINGER: ROTATE.  2 FINGERS: MOVE, OR PINCH TO ZOOM.";
+    return "START OR END ON A LINE TO JOIN IT.  1 FINGER: ROTATE.  2: MOVE, ZOOM.";
 }
 
 void App::pressBar(Vec2 p) {
